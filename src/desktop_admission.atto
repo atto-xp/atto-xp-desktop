@@ -1,0 +1,27 @@
+// Desktop UI-thread/lifecycle source oracle. No macOS, Windows or Linux
+// native adapter is implemented by this file; UI threads differ by platform.
+define module desktop_admission as
+  pub fnc can_mutate(bool on_platform_ui_thread,
+                     bool window_alive, bool correct_owner,
+                     bool generation_current, bool batch_valid): bool {
+    return on_platform_ui_thread && window_alive &&
+      correct_owner && generation_current && batch_valid;
+  }
+
+  pub fnc can_dispatch_event(bool window_alive, bool subscribed,
+                             bool generation_current, int queue_depth,
+                             int queue_limit): bool {
+    return window_alive && subscribed && generation_current &&
+      queue_limit > 0 && queue_depth >= 0 &&
+      queue_depth < queue_limit;
+  }
+
+  pub fnc self_check(): bool {
+    return can_mutate(true,true,true,true,true) &&
+      !can_mutate(false,true,true,true,true) &&
+      !can_mutate(true,true,false,true,true) &&
+      can_dispatch_event(true,true,true,1,2) &&
+      !can_dispatch_event(true,true,true,2,2) &&
+      !can_dispatch_event(false,true,true,0,2);
+  }
+end
