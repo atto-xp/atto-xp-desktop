@@ -1,0 +1,25 @@
+// Desktop window/actor revisions reference ONLY: actual UI OS thread differs.
+define module window_revision as
+  pub fnc can_accept_event(bool window_alive,
+                           bool current_generation,
+                           bool actor_owns_window,
+                           int queued_events, int queue_limit): bool {
+    return window_alive && current_generation &&
+      actor_owns_window && queued_events >= 0 &&
+      queue_limit > 0 && queued_events < queue_limit;
+  }
+  pub fnc can_commit(int expected_revision, int actual_revision,
+                     bool on_ui_thread, bool full_batch_valid): bool {
+    return expected_revision >= 0 &&
+      expected_revision == actual_revision &&
+      on_ui_thread && full_batch_valid;
+  }
+  pub fnc self_check(): bool {
+    return can_accept_event(true,true,true,0,32) &&
+      !can_accept_event(true,true,true,32,32) &&
+      !can_accept_event(true,false,true,0,32) &&
+      can_commit(1,1,true,true) &&
+      !can_commit(1,2,true,true) &&
+      !can_commit(1,1,false,true);
+  }
+end
