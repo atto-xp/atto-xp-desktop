@@ -1,0 +1,16 @@
+// Source-level parity oracle for a headless desktop counter update.
+define module desktop_counter_policy as
+  pub fnc valid_delta(int current, int delta, bool owner,
+                      bool ui_thread, bool scene_alive): bool {
+    return owner && ui_thread && scene_alive &&
+      current >= -1000000 && current <= 1000000 &&
+      delta >= -1000000 && delta <= 1000000 &&
+      current + delta >= -1000000 &&
+      current + delta <= 1000000;
+  }
+  pub fnc self_check(): bool {
+    return valid_delta(40,2,true,true,true) &&
+      !valid_delta(999999,2,true,true,true) &&
+      !valid_delta(40,2,false,true,true);
+  }
+end
