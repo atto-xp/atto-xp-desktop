@@ -1,0 +1,2 @@
+// Candidate scalar guest for canonical LLVM frontend, not executed here.
+pub fnc main(): int { return 40 + 2; }

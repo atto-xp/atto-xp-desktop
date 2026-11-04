@@ -18,3 +18,5 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - name: Compile and run C11 host reference (NOT GUI adapter)
         run: make test
+      - name: Compile LLVM IR, link actual desktop counter and execute 42
+        run: make llvm-bridge
