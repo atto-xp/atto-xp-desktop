@@ -1,0 +1,17 @@
+// Closing a desktop window must obey the same ownership/lifecycle fences.
+define module window_close as
+  pub fnc may_close(bool window_alive, bool on_ui_thread,
+                    bool owner_current, bool generation_current,
+                    bool grant_current, int expected_revision,
+                    int actual_revision): bool {
+    return window_alive && on_ui_thread && owner_current &&
+      generation_current && grant_current &&
+      expected_revision >= 0 && expected_revision == actual_revision;
+  }
+  pub fnc self_check(): bool {
+    return may_close(true,true,true,true,true,0,0) &&
+      !may_close(true,true,false,true,true,0,0) &&
+      !may_close(true,false,true,true,true,0,0) &&
+      !may_close(false,true,true,true,true,0,0);
+  }
+end
