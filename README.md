@@ -1,8 +1,9 @@
 # AttoXP Desktop
 
-Later native desktop adapters for macOS, Windows and Linux.
+Native desktop adapters for macOS, Windows and Linux.
 
-**Status:** M0 seed; not a working platform or verified compiler-backed guest.
+**Status:** real AppKit, GTK4 and Win32 adapters under `native/`, which run any `.atto` guest. Try `AXP_ACTION=smoke bash scripts/build-unix.sh`, or `scripts/build-windows.ps1` on Windows. `native/desktop_counter.c` is the older headless counter slice.
+
 
 ## Scope
 
@@ -19,7 +20,7 @@ Implement and validate real desktop host adapters, per-OS packaging, accessibili
 ## Project conventions
 
 - Language: **AttoLang**, source extension `.atto`. Legacy `.ores` and older repository naming remain compatibility concerns outside this seed.
-- Current status: **M0 SOURCE-ONLY / NOT IMPLEMENTED**. Source predicates are reference oracles, not native enforcement, a compiler pass or working UI framework.
+- Status per target, and what is not done: [STATUS.md](https://github.com/atto-xp/atto-xp-docs/blob/main/docs/STATUS.md). `.atto` files under `src/` are still pure policy references unless stated otherwise.
 - Every native mutation must execute on the platform UI thread, after fresh lifecycle/ownership and relevant permission checks. Messages carry serializable values only, never native views or functions.
 - Evidence classes are separate: source/host reference, ABI link, compiler-produced guest, simulator/emulator, and physical device. Zero-step CI is `NOT_EXECUTED`.
 

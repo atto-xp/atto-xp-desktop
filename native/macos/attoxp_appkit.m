@@ -95,16 +95,21 @@ static void quarantined(void *ctx, axp_ui_result why) {
   [g_window.contentView addSubview:label];
 }
 
+static int smoke_ready(void *ctx) {
+  (void)ctx;
+  return g_window.isVisible && g_views[1].window == g_window;
+}
+
 static int smoke_press(void *ctx, uint32_t node) {
   (void)ctx;
-  if (node > AXP_UI_MAX_NODES || ![g_views[node] isKindOfClass:[AXPButton class]]) return 0;
+  if (node > AXP_UI_MAX_NODES || ![g_views[node] isKindOfClass:[AXPButton class]] || g_views[node].window == nil) return 0;
   [(AXPButton *)g_views[node] performClick:nil];
   return 1;
 }
 
 static int smoke_read(void *ctx, uint32_t node, char *out, size_t capacity) {
   (void)ctx;
-  if (node > AXP_UI_MAX_NODES) return 0;
+  if (node > AXP_UI_MAX_NODES || g_views[node].window == nil) return 0;
   NSView *view = g_views[node];
   NSString *text = nil;
   if ([view isKindOfClass:[NSButton class]]) text = ((NSButton *)view).title;
@@ -186,7 +191,7 @@ static void write_screenshot(NSString *path) {
     return;
   }
   if (getenv("AXP_SMOKE")) {
-    _driver = (axp_smoke_driver){NULL, smoke_press, smoke_read};
+    _driver = (axp_smoke_driver){NULL, smoke_press, smoke_read, smoke_ready};
     axp_smoke_begin(&_smoke, axp_smoke_linked());
     _timer = [NSTimer scheduledTimerWithTimeInterval:0.02
                                               target:self

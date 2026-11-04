@@ -115,8 +115,13 @@ static int smoke_read(void *ctx, uint32_t node, char *out, size_t capacity) {
   return 1;
 }
 
+static int smoke_ready(void *ctx) {
+  (void)ctx;
+  return g_views[1] && gtk_widget_get_mapped(g_views[1]);
+}
+
 static gboolean smoke_tick(gpointer data) {
-  static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read};
+  static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read, smoke_ready};
   const axp_smoke_status status = axp_smoke_tick(&g_smoke, g_app, &driver);
   if (status == AXP_SMOKE_RUNNING) return G_SOURCE_CONTINUE;
   char line[512];

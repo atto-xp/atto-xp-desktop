@@ -158,6 +158,11 @@ static int smoke_read(void *ctx, uint32_t id, char *out, size_t capacity) {
   return WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)capacity, NULL, NULL) > 0;
 }
 
+static int smoke_ready(void *ctx) {
+  (void)ctx;
+  return IsWindowVisible(g_window);
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   switch (message) {
     case WM_AXP_DRAIN:
@@ -170,7 +175,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
       return 0;
     }
     case WM_TIMER: {
-      static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read};
+      static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read, smoke_ready};
       const axp_smoke_status status = axp_smoke_tick(&g_smoke, g_app, &driver);
       if (status != AXP_SMOKE_RUNNING) {
         KillTimer(hwnd, SMOKE_TIMER);
