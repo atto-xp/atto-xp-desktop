@@ -7,7 +7,10 @@ typedef struct {
   pthread_t ui_thread;
   int64_t count;
   uint64_t last_request;
+  int capability_enabled; /* trusted host grant; default is deny */
 } axp_desktop_counter;
+axp_desktop_status axp_desktop_counter_set_capability(axp_desktop_counter *state,
+                                                      int enabled);
 axp_desktop_status axp_desktop_counter_init(axp_desktop_counter *state,
                                              axp_desktop_window owner);
 axp_desktop_status axp_desktop_counter_apply(axp_desktop_counter *state,
