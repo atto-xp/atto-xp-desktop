@@ -43,7 +43,9 @@ int main(void) {
  assert(args.outcome==AXP_D_WRONG_THREAD);
  assert(axp_desktop_counter_apply(&counter,&q,2,0,&out)==AXP_D_PREFLIGHT_ONLY);
  assert(out==42 && counter.window.revision==2);
- assert(axp_desktop_close(&counter.window)==AXP_D_PREFLIGHT_ONLY);
+ q.expected_revision=2;
+ q.on_platform_ui_thread=1;
+ assert(axp_desktop_close(&counter.window,&q)==AXP_D_PREFLIGHT_ONLY);
  assert(axp_desktop_counter_set_capability(&counter,1)==AXP_D_STALE);
  q.expected_revision=2;
  assert(axp_desktop_counter_apply(&counter,&q,3,1,&out)==AXP_D_STALE);
