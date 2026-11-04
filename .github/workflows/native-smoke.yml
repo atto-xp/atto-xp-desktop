@@ -1,0 +1,72 @@
+name: AttoXP desktop native smoke
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source head
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Vendored sources match SHA256SUMS
+        run: cd vendor/attoxp && shasum -a 256 -c SHA256SUMS
+      - name: Counter on real AppKit widgets
+        run: AXP_APP_NAME=counter AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/counter.png bash scripts/build-unix.sh
+      - name: Navigation on real AppKit widgets
+        run: AXP_APP_NAME=navigation AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/navigation.png bash scripts/build-unix.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
+        if: always()
+        with:
+          name: macos-screenshots
+          path: '*.png'
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GSK_RENDERER: cairo
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source head
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Install GTK4 and a virtual display
+        run: sudo apt-get update && sudo apt-get install -y clang libgtk-4-dev xvfb
+      - name: Counter on real GTK4 widgets
+        run: AXP_APP_NAME=counter AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
+      - name: Navigation on real GTK4 widgets
+        run: AXP_APP_NAME=navigation AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source head
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Counter on real Win32 controls
+        shell: pwsh
+        run: |
+          $env:AXP_APP_NAME = 'counter'; $env:AXP_ACTION = 'smoke'
+          ./scripts/build-windows.ps1
+      - name: Navigation on real Win32 controls
+        shell: pwsh
+        run: |
+          $env:AXP_APP_NAME = 'navigation'; $env:AXP_ACTION = 'smoke'
+          ./scripts/build-windows.ps1
