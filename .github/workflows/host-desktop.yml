@@ -18,5 +18,17 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - name: Compile and run C11 host reference (NOT GUI adapter)
         run: make test
+      - name: Execute bounded production C refinement and source-mutant negatives
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/formal_preflight_mutants.sh
+      - name: Archive formal mutation receipts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: attoxp-desktop-formal-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: evidence/formal/
+          if-no-files-found: error
+          retention-days: 30
       - name: Compile LLVM IR, link actual desktop counter and execute 42
         run: make llvm-bridge
