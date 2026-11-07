@@ -22,3 +22,15 @@ widgets; only its stepful results can count as platform proof.
 No other organization's private compiler source is mirrored. These
 changes do not themselves prove official compiler-produced .atto guest
 execution, OS sandboxing, or external hostile-process resistance.
+
+
+### Expanded Windows native negative matrix
+
+In both Counter and Navigation smoke, Win32 now sends four invalid
+WM_COMMAND events: NULL HWND, parent HWND instead of the button HWND,
+an out-of-range node ID with a real button HWND, and a non-BN_CLICKED
+notification with the correct button. All four must leave the event
+queue unchanged. It also injects a bogus WM_APP drain pointer and
+requires no queued event change or crash. The ordinary BM_CLICK path
+continues to prove that legitimate clicks work. A source mutation
+removing the parent-window guard must be caught independently.
