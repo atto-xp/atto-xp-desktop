@@ -234,13 +234,30 @@ int main(void) {
      * Previously this forged WM_COMMAND added an event without a click. */
     for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
       if (!g_nodes[id].live || g_nodes[id].kind != AXP_NODE_BUTTON) continue;
+      /* Each vector must leave the production scene event queue unchanged.
+       * Real BM_CLICK remains exercised by the normal UI smoke driver. */
+      const struct {
+        WPARAM wparam;
+        LPARAM lparam;
+      } forgeries[] = {
+        {MAKEWPARAM(id, BN_CLICKED), 0},
+        {MAKEWPARAM(id, BN_CLICKED), (LPARAM)g_window},
+        {MAKEWPARAM(0, BN_CLICKED), (LPARAM)g_nodes[id].hwnd},
+        {MAKEWPARAM(id, BN_DOUBLECLICKED), (LPARAM)g_nodes[id].hwnd},
+      };
       const uint32_t before = axp_app_pending_events(g_app);
-      SendMessageW(g_window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), 0);
-      if (axp_app_pending_events(g_app) != before) {
-        fputs("ATTOXP_WIN32_FORGED_BUTTON_COMMAND_ACCEPTED\n", stderr);
-        return 93;
+      for (size_t n = 0; n < sizeof forgeries / sizeof forgeries[0]; ++n) {
+        SendMessageW(g_window, WM_COMMAND, forgeries[n].wparam, forgeries[n].lparam);
+        if (axp_app_pending_events(g_app) != before) {
+          fprintf(stderr, "ATTOXP_WIN32_FORGED_BUTTON_COMMAND_ACCEPTED case=%u\n", (unsigned)n);
+          return 93;
+        }
+        printf("ATTOXP_WIN32_FORGED_BUTTON_COMMAND_REJECTED case=%u\n", (unsigned)n);
       }
-      puts("ATTOXP_WIN32_FORGED_BUTTON_COMMAND_REJECTED");
+      /* A bogus WM_APP drain must not dereference the supplied pointer. */
+      SendMessageW(g_window, WM_AXP_DRAIN, 0, (LPARAM)1);
+      if (axp_app_pending_events(g_app) != before) return 94;
+      puts("ATTOXP_WIN32_STALE_DRAIN_POINTER_REJECTED");
       break;
     }
   }

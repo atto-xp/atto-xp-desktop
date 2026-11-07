@@ -14,6 +14,10 @@ def check(win,mac,linux):
         "win-child-hwnd":"(HWND)lparam == g_nodes[id].hwnd",
         "win-child-parent":"GetParent(g_nodes[id].hwnd) == g_window",
         "win-real-negative":"ATTOXP_WIN32_FORGED_BUTTON_COMMAND_REJECTED",
+        "win-wrong-control":"{MAKEWPARAM(id, BN_CLICKED), (LPARAM)g_window}",
+        "win-wrong-id":"{MAKEWPARAM(0, BN_CLICKED), (LPARAM)g_nodes[id].hwnd}",
+        "win-wrong-code":"{MAKEWPARAM(id, BN_DOUBLECLICKED), (LPARAM)g_nodes[id].hwnd}",
+        "win-stale-message":"ATTOXP_WIN32_STALE_DRAIN_POINTER_REJECTED",
         "win-teardown":"g_app = NULL;",
         "mac-scheduled-pointer":"if (g_app && g_app == app) axp_app_drain(g_app);",
         "mac-teardown":"g_app = NULL; /* revoke queued dispatch callbacks before destroying */",
@@ -41,6 +45,14 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"win-child-hwnd"):
             check(w.replace(original,"1"),MAC.read_text(),LIN.read_text())
         print("ATTOXP_WIN32_COMMAND_SOURCE_MUTANT_CAUGHT")
+
+    def test_real_win32_parent_authority_guard_mutation(self):
+        w=WIN.read_text()
+        original="GetParent(g_nodes[id].hwnd) == g_window"
+        self.assertEqual(w.count(original),1)
+        with self.assertRaisesRegex(ValueError,"win-child-parent"):
+            check(w.replace(original,"1"),MAC.read_text(),LIN.read_text())
+        print("ATTOXP_WIN32_PARENT_SOURCE_MUTANT_CAUGHT")
 
     def test_real_macos_async_app_pointer_mutation(self):
         m=MAC.read_text()
