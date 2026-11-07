@@ -166,11 +166,17 @@ static int smoke_ready(void *ctx) {
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   switch (message) {
     case WM_AXP_DRAIN:
-      axp_app_drain((axp_app *)lparam);
+      /* A queued message must not dereference a retired app pointer. */
+      if (g_app && (axp_app *)lparam == g_app) axp_app_drain(g_app);
       return 0;
     case WM_COMMAND: {
       const uint32_t id = (uint32_t)LOWORD(wparam);
-      if (HIWORD(wparam) == BN_CLICKED && id >= 1 && id <= AXP_UI_MAX_NODES && g_nodes[id].live && g_app)
+      /* WM_COMMAND with a forged button id and NULL/alien HWND must not
+       * exercise a valid scene capability. Require its real child control. */
+      if (HIWORD(wparam) == BN_CLICKED && id >= 1 && id <= AXP_UI_MAX_NODES &&
+          g_app && g_nodes[id].live && g_nodes[id].kind == AXP_NODE_BUTTON &&
+          g_nodes[id].hwnd && (HWND)lparam == g_nodes[id].hwnd &&
+          GetParent(g_nodes[id].hwnd) == g_window)
         axp_app_press(g_app, g_nodes[id].token);
       return 0;
     }
@@ -223,6 +229,21 @@ int main(void) {
   ShowWindow(g_window, SW_SHOWDEFAULT);
   UpdateWindow(g_window);
   const int smoke = getenv("AXP_SMOKE") != NULL;
+  if (smoke && started == AXP_UI_OK) {
+    /* Real native Win32 negative proof on both Counter and Navigation.
+     * Previously this forged WM_COMMAND added an event without a click. */
+    for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
+      if (!g_nodes[id].live || g_nodes[id].kind != AXP_NODE_BUTTON) continue;
+      const uint32_t before = axp_app_pending_events(g_app);
+      SendMessageW(g_window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), 0);
+      if (axp_app_pending_events(g_app) != before) {
+        fputs("ATTOXP_WIN32_FORGED_BUTTON_COMMAND_ACCEPTED\n", stderr);
+        return 93;
+      }
+      puts("ATTOXP_WIN32_FORGED_BUTTON_COMMAND_REJECTED");
+      break;
+    }
+  }
   if (started != AXP_UI_OK) {
     fprintf(stderr, "AXP_SMOKE FAIL start status=%d\n", started);
     if (smoke) return 1;
@@ -236,8 +257,10 @@ int main(void) {
     DispatchMessageW(&msg);
   }
   if (g_app) {
-    axp_app_close(g_app);
-    axp_app_destroy(g_app);
+    axp_app *retiring = g_app;
+    g_app = NULL;
+    axp_app_close(retiring);
+    axp_app_destroy(retiring);
   }
   DeleteObject(g_font);
   return (int)msg.wParam;

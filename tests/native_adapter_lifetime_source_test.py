@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Static adapter source hardening checks; GUI execution is a separate workflow."""
+from pathlib import Path
+import unittest
+
+ROOT=Path(__file__).resolve().parents[1]
+WIN=ROOT/"native/windows/attoxp_win32.c"
+MAC=ROOT/"native/macos/attoxp_appkit.m"
+LIN=ROOT/"native/linux/attoxp_gtk.c"
+
+def check(win,mac,linux):
+    required={
+        "win-pointer":"(axp_app *)lparam == g_app",
+        "win-child-hwnd":"(HWND)lparam == g_nodes[id].hwnd",
+        "win-child-parent":"GetParent(g_nodes[id].hwnd) == g_window",
+        "win-real-negative":"ATTOXP_WIN32_FORGED_BUTTON_COMMAND_REJECTED",
+        "win-teardown":"g_app = NULL;",
+        "mac-scheduled-pointer":"if (g_app && g_app == app) axp_app_drain(g_app);",
+        "mac-teardown":"g_app = NULL; /* revoke queued dispatch callbacks before destroying */",
+        "linux-scheduled-pointer":"if (g_app && g_app == (axp_app *)app) axp_app_drain(g_app);",
+        "linux-teardown":"axp_app *retiring = g_app;",
+    }
+    sources={"win":win,"mac":mac,"linux":linux}
+    for name,pattern in required.items():
+        if pattern not in sources[name.split("-")[0]]:
+            raise ValueError("missing adapter lifetime fence: "+name)
+    if "axp_app_drain((axp_app *)lparam);" in win:
+        raise ValueError("stale Win32 message pointer consumed")
+    if "dispatch_async(dispatch_get_main_queue(), ^{ axp_app_drain(app); });" in mac:
+        raise ValueError("stale AppKit dispatch pointer consumed")
+    return True
+
+class AdapterTests(unittest.TestCase):
+    def test_real_source_guards(self):
+        self.assertTrue(check(WIN.read_text(),MAC.read_text(),LIN.read_text()))
+
+    def test_real_win32_forged_command_guard_mutation(self):
+        w=WIN.read_text()
+        original="(HWND)lparam == g_nodes[id].hwnd"
+        self.assertEqual(w.count(original),1)
+        with self.assertRaisesRegex(ValueError,"win-child-hwnd"):
+            check(w.replace(original,"1"),MAC.read_text(),LIN.read_text())
+        print("ATTOXP_WIN32_COMMAND_SOURCE_MUTANT_CAUGHT")
+
+    def test_real_macos_async_app_pointer_mutation(self):
+        m=MAC.read_text()
+        original="if (g_app && g_app == app) axp_app_drain(g_app);"
+        self.assertEqual(m.count(original),1)
+        with self.assertRaisesRegex(ValueError,"mac-scheduled-pointer"):
+            check(WIN.read_text(),m.replace(original,"axp_app_drain(app);"),LIN.read_text())
+        print("ATTOXP_APPKIT_ASYNC_POINTER_SOURCE_MUTANT_CAUGHT")
+
+    def test_real_gtk_async_app_pointer_mutation(self):
+        l=LIN.read_text()
+        original="if (g_app && g_app == (axp_app *)app) axp_app_drain(g_app);"
+        self.assertEqual(l.count(original),1)
+        with self.assertRaisesRegex(ValueError,"linux-scheduled-pointer"):
+            check(WIN.read_text(),MAC.read_text(),l.replace(original,"axp_app_drain((axp_app *)app);"))
+        print("ATTOXP_GTK_IDLE_POINTER_SOURCE_MUTANT_CAUGHT")
+
+if __name__=="__main__":
+    unittest.main(verbosity=2)

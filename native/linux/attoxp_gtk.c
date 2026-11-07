@@ -18,7 +18,8 @@ static int g_exit_code;
 static int is_ui(void *ctx) { (void)ctx; return pthread_equal(pthread_self(), g_ui_thread); }
 
 static gboolean drain_idle(gpointer app) {
-  axp_app_drain((axp_app *)app);
+  /* Do not dereference an idle-task pointer after the GTK application stops. */
+  if (g_app && g_app == (axp_app *)app) axp_app_drain(g_app);
   return G_SOURCE_REMOVE;
 }
 static void post_drain(void *ctx, axp_app *app) {
@@ -162,8 +163,10 @@ int main(int argc, char **argv) {
   g_signal_connect(application, "activate", G_CALLBACK(activate), NULL);
   const int status = g_application_run(G_APPLICATION(application), argc, argv);
   if (g_app) {
-    axp_app_close(g_app);
-    axp_app_destroy(g_app);
+    axp_app *retiring = g_app;
+    g_app = NULL;
+    axp_app_close(retiring);
+    axp_app_destroy(retiring);
   }
   g_object_unref(application);
   return status != 0 ? status : g_exit_code;

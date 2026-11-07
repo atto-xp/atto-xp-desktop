@@ -26,7 +26,10 @@ static int is_ui(void *ctx) { (void)ctx; return [NSThread isMainThread]; }
 
 static void post_drain(void *ctx, axp_app *app) {
   (void)ctx;
-  dispatch_async(dispatch_get_main_queue(), ^{ axp_app_drain(app); });
+  dispatch_async(dispatch_get_main_queue(), ^{
+    /* App lifetime may have ended before this queued main-turn callback. */
+    if (g_app && g_app == app) axp_app_drain(g_app);
+  });
 }
 
 static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t parent,
@@ -145,13 +148,14 @@ static void write_screenshot(NSString *path) {
 - (void)applicationWillTerminate:(NSNotification *)note {
   (void)note;
   if (!g_app) return;
-  axp_app_close(g_app);
+  axp_app *retiring = g_app;
+  g_app = NULL; /* revoke queued dispatch callbacks before destroying */
+  axp_app_close(retiring);
   for (uint32_t id = AXP_UI_MAX_NODES; id >= 1; --id) {
     [g_views[id] removeFromSuperview];
     g_views[id] = nil;
   }
-  axp_app_destroy(g_app);
-  g_app = NULL;
+  axp_app_destroy(retiring);
 }
 
 - (void)smokeTick:(NSTimer *)timer {
