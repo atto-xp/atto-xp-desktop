@@ -55,6 +55,14 @@ int main(void) {
     if (memcmp(&before,&w,sizeof(w)))
       return failed("preflight-mutated-state",count,1,0);
 
+    /* Event delivery is read-only and does not carry a mutation batch. */
+    const axp_desktop_status expected_event=oracle(&w,&r,1);
+    const axp_desktop_status actual_event=axp_desktop_admit_event(&w,&r);
+    ++count;
+    if (actual_event!=expected_event)
+      return failed("event",count,actual_event,expected_event);
+    if (memcmp(&before,&w,sizeof(w)))
+      return failed("event-mutated-state",count,1,0);
     const axp_desktop_status expected_close=oracle(&w,&r,1);
     const axp_desktop_status actual_close=axp_desktop_close(&w,&r);
     ++count;
@@ -66,6 +74,8 @@ int main(void) {
     if (actual_close==AXP_D_PREFLIGHT_ONLY) {
       if (axp_desktop_preflight(&w,&r)!=AXP_D_STALE)
         return failed("retired-preflight",count,0,AXP_D_STALE);
+      if (axp_desktop_admit_event(&w,&r)!=AXP_D_STALE)
+        return failed("retired-event",count,0,AXP_D_STALE);
       if (axp_desktop_close(&w,&r)!=AXP_D_STALE)
         return failed("retired-close",count,0,AXP_D_STALE);
     }
@@ -74,6 +84,8 @@ int main(void) {
   }
   if (axp_desktop_preflight(NULL,NULL)!=AXP_D_INVALID)
     return failed("null-preflight",count,0,AXP_D_INVALID);
+  if (axp_desktop_admit_event(NULL,NULL)!=AXP_D_INVALID)
+    return failed("null-event",count,0,AXP_D_INVALID);
   if (axp_desktop_close(NULL,NULL)!=AXP_D_INVALID)
     return failed("null-close",count,0,AXP_D_INVALID);
   printf("DESKTOP_HOST_REFINEMENT_PASS states=%lu class=HOST_ONLY\n",count);
