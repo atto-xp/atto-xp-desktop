@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rustc --edition=2021 -D warnings --test tests/native_adapter_lifetime_source_test.rs -o .adapter_source_tests && ./.adapter_source_tests 2>&1 | tee .adapter-guards.log
+          rustc --edition=2021 -D warnings --test tests/native_adapter_lifetime_source_test.rs -o .adapter_source_tests && ./.adapter_source_tests --nocapture 2>&1 | tee .adapter-guards.log
           grep -Fx 'ATTOXP_WIN32_COMMAND_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
           grep -Fx 'ATTOXP_APPKIT_ASYNC_POINTER_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
           grep -Fx 'ATTOXP_GTK_IDLE_POINTER_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
