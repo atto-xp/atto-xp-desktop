@@ -6,14 +6,8 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/native/shared" "$tmp/tests"
 cp "$root/tests/drain_epoch_test.c" "$tmp/tests/drain_epoch_test.c"
-python3 - "$root/native/shared/attoxp_drain_epoch.h" "$tmp/native/shared/attoxp_drain_epoch.h" <<'PY'
-import sys
-from pathlib import Path
-content = Path(sys.argv[1]).read_text()
-original = 'before == ticket.generation'
-assert content.count(original) == 1, 'production epoch comparison not unique'
-Path(sys.argv[2]).write_text(content.replace(original, 'before > 0'))
-PY
+test "$(grep -Fc 'before == ticket.generation' "$root/native/shared/attoxp_drain_epoch.h")" = 1 || { echo 'production epoch comparison not unique' >&2; exit 1; }
+sed 's/before == ticket\.generation/before > 0/' "$root/native/shared/attoxp_drain_epoch.h" > "$tmp/native/shared/attoxp_drain_epoch.h"
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -pedantic -pthread \
   "$tmp/tests/drain_epoch_test.c" -o "$tmp/drain_epoch_mutant"
 if "$tmp/drain_epoch_mutant" >"$tmp/mutation.log" 2>&1; then
