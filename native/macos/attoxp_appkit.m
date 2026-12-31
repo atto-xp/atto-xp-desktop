@@ -32,6 +32,26 @@ static NSWindow *g_window;
 @property(nonatomic) axp_wire_slider guest;
 @end
 @implementation AXPSlider
+/* NSSlider moves by 5% of its range, which rounds to nothing on a short slider
+ * and skips values on a long one. Arrow keys and VoiceOver move by one here. */
+- (BOOL)stepBy:(int)delta {
+  self.doubleValue += delta; /* NSSlider keeps it in range */
+  return [self sendAction:self.action to:self.target];
+}
+- (void)keyDown:(NSEvent *)event {
+  const NSEventModifierFlags modified = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
+  const int right = self.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft ? -1 : 1;
+  NSString *typed = event.charactersIgnoringModifiers;
+  switch (event.modifierFlags & modified || typed.length != 1 ? 0 : [typed characterAtIndex:0]) {
+    case NSRightArrowFunctionKey: [self stepBy:right]; break;
+    case NSLeftArrowFunctionKey: [self stepBy:-right]; break;
+    case NSUpArrowFunctionKey: [self stepBy:1]; break;
+    case NSDownArrowFunctionKey: [self stepBy:-1]; break;
+    default: [super keyDown:event];
+  }
+}
+- (BOOL)accessibilityPerformIncrement { return [self stepBy:1]; }
+- (BOOL)accessibilityPerformDecrement { return [self stepBy:-1]; }
 @end
 
 @interface AXPTarget : NSObject <NSApplicationDelegate, NSWindowDelegate>
@@ -180,6 +200,19 @@ static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
   (void)ctx;
   if (node > AXP_UI_MAX_NODES || g_views[node].window == nil || ![g_views[node] isKindOfClass:[AXPSlider class]]) return 0;
   AXPSlider *slider = (AXPSlider *)g_views[node];
+  /* One step up is a real arrow key and one step down is VoiceOver's action, so
+   * the script covers both. Anything else ends like a drag. */
+  if (value == slider.guest.value + 1) {
+    const unichar arrow = NSRightArrowFunctionKey;
+    NSString *key = [NSString stringWithCharacters:&arrow length:1];
+    [g_window makeFirstResponder:slider];
+    [slider keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                                modifierFlags:NSEventModifierFlagFunction | NSEventModifierFlagNumericPad
+                                    timestamp:0 windowNumber:g_window.windowNumber context:nil
+                                   characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:124]];
+    return 1;
+  }
+  if (value == slider.guest.value - 1) return [slider accessibilityPerformDecrement];
   slider.doubleValue = (double)(value - slider.guest.min);
   return [slider sendAction:slider.action to:slider.target];
 }
