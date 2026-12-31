@@ -19,6 +19,7 @@
 #define GAP 12
 #define BUTTON_HEIGHT 32
 #define TEXT_HEIGHT 24
+#define SWITCH_SIZE 24
 
 typedef struct node {
   HWND hwnd; /* NULL for containers */
@@ -36,6 +37,10 @@ static DWORD g_ui_thread;
 static HFONT g_font;
 static axp_smoke g_smoke;
 static int g_exit_code;
+
+static int is_pressable(uint32_t kind) { return kind == AXP_NODE_BUTTON || kind == AXP_NODE_SWITCH; }
+/* Kinds with their own window. The rest are containers. */
+static int is_control(uint32_t kind) { return kind == AXP_NODE_TEXT || is_pressable(kind); }
 
 static int is_ui(void *ctx) { (void)ctx; return GetCurrentThreadId() == g_ui_thread; }
 
@@ -58,7 +63,7 @@ static int to_wide(const char *text, wchar_t *out, int capacity) {
 /* Lays out a node's children and returns the size it occupies. */
 static void layout(uint32_t id, int x, int y, int *out_w, int *out_h) {
   node *n = &g_nodes[id];
-  if (n->kind == AXP_NODE_TEXT || n->kind == AXP_NODE_BUTTON) {
+  if (is_control(n->kind)) {
     MoveWindow(n->hwnd, x, y, n->width, n->height, TRUE);
     *out_w = n->width;
     *out_h = n->height;
@@ -89,6 +94,10 @@ static void relayout(void) {
 }
 
 static void measure(node *n, const wchar_t *text) {
+  if (n->kind == AXP_NODE_SWITCH) {
+    n->width = n->height = SWITCH_SIZE;
+    return;
+  }
   HDC dc = GetDC(g_window);
   HGDIOBJ old = SelectObject(dc, g_font);
   SIZE size = {0, 0};
@@ -100,25 +109,35 @@ static void measure(node *n, const wchar_t *text) {
   if (n->kind == AXP_NODE_BUTTON && n->width < 64) n->width = 64;
 }
 
+/* BS_CHECKBOX never flips itself, so the box always shows the guest's value. */
+static int show_switch(HWND box, const char *text) {
+  if (strcmp(text, "0") != 0 && strcmp(text, "1") != 0) return 0;
+  SendMessageW(box, BM_SETCHECK, text[0] == '1' ? BST_CHECKED : BST_UNCHECKED, 0);
+  return 1;
+}
+
 static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t parent,
                                  const char *text, const axp_ui_handle_v1 *token) {
   (void)ctx;
-  /* layout() treats anything that is not text or a button as a container, so an
-   * unknown kind must be refused here or it becomes an invisible empty row. */
-  if (kind != AXP_NODE_COLUMN && kind != AXP_NODE_ROW && kind != AXP_NODE_TEXT && kind != AXP_NODE_BUTTON)
+  /* layout() treats anything that is not a control as a container, so an unknown
+   * kind must be refused here or it becomes an invisible empty row. */
+  if (kind != AXP_NODE_COLUMN && kind != AXP_NODE_ROW && !is_control(kind))
     return AXP_UI_UNSUPPORTED;
   node *n = &g_nodes[id];
   memset(n, 0, sizeof *n);
   n->kind = kind;
   n->parent = parent;
   n->live = 1;
-  if (kind == AXP_NODE_TEXT || kind == AXP_NODE_BUTTON) {
+  if (is_control(kind)) {
     wchar_t wide[AXP_UI_MAX_TEXT_BYTES + 1u];
     if (!to_wide(text, wide, (int)(AXP_UI_MAX_TEXT_BYTES + 1u))) return AXP_UI_BAD_ARGUMENT;
-    const DWORD style = WS_CHILD | WS_VISIBLE | (kind == AXP_NODE_BUTTON ? BS_PUSHBUTTON : SS_LEFT);
-    n->hwnd = CreateWindowExW(0, kind == AXP_NODE_BUTTON ? L"BUTTON" : L"STATIC", wide, style, 0, 0, 10, 10,
+    const DWORD style = WS_CHILD | WS_VISIBLE |
+                        (kind == AXP_NODE_BUTTON ? BS_PUSHBUTTON : kind == AXP_NODE_SWITCH ? BS_CHECKBOX : SS_LEFT);
+    n->hwnd = CreateWindowExW(0, is_pressable(kind) ? L"BUTTON" : L"STATIC",
+                              kind == AXP_NODE_SWITCH ? L"" : wide, style, 0, 0, 10, 10,
                               g_window, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
     if (!n->hwnd) return AXP_UI_UNSUPPORTED;
+    if (kind == AXP_NODE_SWITCH && !show_switch(n->hwnd, text)) return AXP_UI_BAD_ARGUMENT;
     SendMessageW(n->hwnd, WM_SETFONT, (WPARAM)g_font, TRUE);
     measure(n, wide);
     if (token) n->token = *token;
@@ -129,6 +148,8 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
 
 static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   (void)ctx;
+  if (g_nodes[id].kind == AXP_NODE_SWITCH)
+    return show_switch(g_nodes[id].hwnd, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   wchar_t wide[AXP_UI_MAX_TEXT_BYTES + 1u];
   if (!to_wide(text, wide, (int)(AXP_UI_MAX_TEXT_BYTES + 1u))) return AXP_UI_BAD_ARGUMENT;
   if (!SetWindowTextW(g_nodes[id].hwnd, wide)) return AXP_UI_UNSUPPORTED;
@@ -155,7 +176,7 @@ static void quarantined(void *ctx, axp_ui_result why) {
 
 static int smoke_press(void *ctx, uint32_t id) {
   (void)ctx;
-  if (id > AXP_UI_MAX_NODES || !g_nodes[id].live || g_nodes[id].kind != AXP_NODE_BUTTON) return 0;
+  if (id > AXP_UI_MAX_NODES || !g_nodes[id].live || !is_pressable(g_nodes[id].kind)) return 0;
   /* BM_CLICK takes the control's own path to WM_COMMAND. It can be dropped when
    * the parent is inactive, as on a CI desktop, so activate it first. */
   SetActiveWindow(g_window);
@@ -166,6 +187,11 @@ static int smoke_press(void *ctx, uint32_t id) {
 static int smoke_read(void *ctx, uint32_t id, char *out, size_t capacity) {
   (void)ctx;
   if (id > AXP_UI_MAX_NODES || !g_nodes[id].hwnd) return 0;
+  if (g_nodes[id].kind == AXP_NODE_SWITCH) {
+    if (capacity < 2) return 0;
+    strcpy(out, SendMessageW(g_nodes[id].hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED ? "1" : "0");
+    return 1;
+  }
   wchar_t wide[AXP_UI_MAX_TEXT_BYTES + 1u];
   GetWindowTextW(g_nodes[id].hwnd, wide, (int)(AXP_UI_MAX_TEXT_BYTES + 1u));
   return WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)capacity, NULL, NULL) > 0;
@@ -193,7 +219,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
       /* WM_COMMAND with a forged button id and NULL/alien HWND must not
        * exercise a valid scene capability. Require its real child control. */
       if (HIWORD(wparam) == BN_CLICKED && id >= 1 && id <= AXP_UI_MAX_NODES &&
-          g_app && g_nodes[id].live && g_nodes[id].kind == AXP_NODE_BUTTON &&
+          g_app && g_nodes[id].live && is_pressable(g_nodes[id].kind) &&
           g_nodes[id].hwnd && (HWND)lparam == g_nodes[id].hwnd &&
           GetParent(g_nodes[id].hwnd) == g_window)
         axp_app_press(g_app, g_nodes[id].token);
@@ -263,7 +289,7 @@ int main(void) {
     /* Real native Win32 negative proof on both Counter and Navigation.
      * Previously this forged WM_COMMAND added an event without a click. */
     for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
-      if (!g_nodes[id].live || g_nodes[id].kind != AXP_NODE_BUTTON) continue;
+      if (!g_nodes[id].live || !is_pressable(g_nodes[id].kind)) continue;
       /* Each vector must leave the production scene event queue unchanged.
        * Real BM_CLICK remains exercised by the normal UI smoke driver. */
       const struct {

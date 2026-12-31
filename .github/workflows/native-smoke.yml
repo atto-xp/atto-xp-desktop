@@ -25,6 +25,10 @@ jobs:
         run: AXP_APP_NAME=counter AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/counter.png bash scripts/build-unix.sh
       - name: Navigation on real AppKit widgets
         run: AXP_APP_NAME=navigation AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/navigation.png bash scripts/build-unix.sh
+      - name: Switch on a real NSSwitch
+        run: |
+          mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/switch_app/guest.c -o .build/switch.ll
+          AXP_APP_NAME=switch AXP_GUEST_LL=$PWD/.build/switch.ll AXP_SMOKE_C=$PWD/tests/switch_app/smoke.c AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/switch.png bash scripts/build-unix.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
         if: always()
         with:
@@ -50,6 +54,10 @@ jobs:
         run: AXP_APP_NAME=counter AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
       - name: Navigation on real GTK4 widgets
         run: AXP_APP_NAME=navigation AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
+      - name: Switch on a real GtkSwitch
+        run: |
+          mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/switch_app/guest.c -o .build/switch.ll
+          AXP_APP_NAME=switch AXP_GUEST_LL=$PWD/.build/switch.ll AXP_SMOKE_C=$PWD/tests/switch_app/smoke.c AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
   windows:
     runs-on: windows-2022
     timeout-minutes: 15
@@ -71,4 +79,14 @@ jobs:
         shell: pwsh
         run: |
           $env:AXP_APP_NAME = 'navigation'; $env:AXP_ACTION = 'smoke'
+          ./scripts/build-windows.ps1
+      - name: Switch on a real Win32 check box
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .build | Out-Null
+          clang -std=c11 -O1 -S -emit-llvm tests/switch_app/guest.c -o .build/switch.ll
+          if ($LASTEXITCODE -ne 0) { throw 'guest compile failed' }
+          $env:AXP_APP_NAME = 'switch'; $env:AXP_ACTION = 'smoke'
+          $env:AXP_GUEST_LL = "$PWD/.build/switch.ll"
+          $env:AXP_SMOKE_C = "$PWD/tests/switch_app/smoke.c"
           ./scripts/build-windows.ps1

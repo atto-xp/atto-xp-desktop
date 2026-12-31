@@ -1,4 +1,5 @@
-/* AppKit adapter: AttoXP nodes as real NSStackView, NSTextField and NSButton. */
+/* AppKit adapter: AttoXP nodes as real NSStackView, NSTextField, NSButton
+ * and NSSwitch. */
 #import <Cocoa/Cocoa.h>
 #include "attoxp_app.h"
 #include "attoxp_smoke.h"
@@ -16,13 +17,30 @@ static NSWindow *g_window;
 @implementation AXPButton
 @end
 
+/* A click flips an NSSwitch by itself. `guestState` is what the guest last said,
+ * so the click can be undone until the guest answers. */
+@interface AXPSwitch : NSSwitch
+@property(nonatomic) axp_ui_handle_v1 pressToken;
+@property(nonatomic) NSControlStateValue guestState;
+@end
+@implementation AXPSwitch
+@end
+
 @interface AXPTarget : NSObject <NSApplicationDelegate, NSWindowDelegate>
 - (void)pressed:(AXPButton *)sender;
+- (void)toggled:(AXPSwitch *)sender;
 @end
 
 static AXPTarget *g_target;
 
 static NSString *ns(const char *text) { return [NSString stringWithUTF8String:text] ?: @""; }
+
+static int show_switch(AXPSwitch *view, const char *text) {
+  if (strcmp(text, "0") != 0 && strcmp(text, "1") != 0) return 0;
+  view.guestState = text[0] == '1' ? NSControlStateValueOn : NSControlStateValueOff;
+  view.state = view.guestState;
+  return 1;
+}
 
 static int is_ui(void *ctx) { (void)ctx; return [NSThread isMainThread]; }
 
@@ -62,6 +80,15 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
       view = button;
       break;
     }
+    case AXP_NODE_SWITCH: {
+      AXPSwitch *toggle = [[AXPSwitch alloc] init];
+      if (!show_switch(toggle, text)) return AXP_UI_BAD_ARGUMENT;
+      toggle.pressToken = *token;
+      toggle.target = g_target;
+      toggle.action = @selector(toggled:);
+      view = toggle;
+      break;
+    }
     default:
       return AXP_UI_UNSUPPORTED;
   }
@@ -84,6 +111,7 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
 static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   (void)ctx;
   NSView *view = g_views[id];
+  if ([view isKindOfClass:[AXPSwitch class]]) return show_switch((AXPSwitch *)view, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   if ([view isKindOfClass:[NSButton class]]) ((NSButton *)view).title = ns(text);
   else if ([view isKindOfClass:[NSTextField class]]) ((NSTextField *)view).stringValue = ns(text);
   else return AXP_UI_UNSUPPORTED;
@@ -111,8 +139,9 @@ static int smoke_ready(void *ctx) {
 
 static int smoke_press(void *ctx, uint32_t node) {
   (void)ctx;
-  if (node > AXP_UI_MAX_NODES || ![g_views[node] isKindOfClass:[AXPButton class]] || g_views[node].window == nil) return 0;
-  [(AXPButton *)g_views[node] performClick:nil];
+  if (node > AXP_UI_MAX_NODES || g_views[node].window == nil) return 0;
+  if (![g_views[node] isKindOfClass:[AXPButton class]] && ![g_views[node] isKindOfClass:[AXPSwitch class]]) return 0;
+  [(NSControl *)g_views[node] performClick:nil];
   return 1;
 }
 
@@ -121,7 +150,8 @@ static int smoke_read(void *ctx, uint32_t node, char *out, size_t capacity) {
   if (node > AXP_UI_MAX_NODES || g_views[node].window == nil) return 0;
   NSView *view = g_views[node];
   NSString *text = nil;
-  if ([view isKindOfClass:[NSButton class]]) text = ((NSButton *)view).title;
+  if ([view isKindOfClass:[AXPSwitch class]]) text = ((AXPSwitch *)view).state == NSControlStateValueOn ? @"1" : @"0";
+  else if ([view isKindOfClass:[NSButton class]]) text = ((NSButton *)view).title;
   else if ([view isKindOfClass:[NSTextField class]]) text = ((NSTextField *)view).stringValue;
   if (!text) return 0;
   return [text getCString:out maxLength:capacity encoding:NSUTF8StringEncoding];
@@ -143,6 +173,11 @@ static void write_screenshot(NSString *path) {
 }
 
 - (void)pressed:(AXPButton *)sender {
+  axp_app_press(g_app, sender.pressToken);
+}
+
+- (void)toggled:(AXPSwitch *)sender {
+  sender.state = sender.guestState;
   axp_app_press(g_app, sender.pressToken);
 }
 
