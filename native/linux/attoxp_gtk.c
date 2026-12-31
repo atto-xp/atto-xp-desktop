@@ -45,6 +45,27 @@ static void on_clicked(GtkButton *button, gpointer data) {
   axp_app_press(g_app, *(const axp_ui_handle_v1 *)data);
 }
 
+static gboolean on_state_set(GtkSwitch *view, gboolean on, gpointer data);
+
+/* Shows the guest's value without reporting it back as a user toggle. */
+static int show_switch(GtkSwitch *view, const char *text) {
+  if (strcmp(text, "0") != 0 && strcmp(text, "1") != 0) return 0;
+  g_signal_handlers_block_matched(view, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, (gpointer)on_state_set, NULL);
+  gtk_switch_set_active(view, text[0] == '1');
+  gtk_switch_set_state(view, text[0] == '1');
+  g_signal_handlers_unblock_matched(view, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, (gpointer)on_state_set, NULL);
+  return 1;
+}
+
+/* The user flipped the switch. `state` still holds the guest's value, so put the
+ * switch back and let the guest decide. */
+static gboolean on_state_set(GtkSwitch *view, gboolean on, gpointer data) {
+  (void)on;
+  show_switch(view, gtk_switch_get_state(view) ? "1" : "0");
+  axp_app_press(g_app, *(const axp_ui_handle_v1 *)data);
+  return TRUE;
+}
+
 static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t parent,
                                  const char *text, const axp_ui_handle_v1 *token) {
   (void)ctx;
@@ -68,6 +89,18 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
                             (GClosureNotify)g_free, 0);
       break;
     }
+    case AXP_NODE_SWITCH: {
+      if (strcmp(text, "0") != 0 && strcmp(text, "1") != 0) return AXP_UI_BAD_ARGUMENT;
+      view = gtk_switch_new();
+      gtk_widget_set_halign(view, GTK_ALIGN_START);
+      gtk_widget_set_valign(view, GTK_ALIGN_CENTER);
+      axp_ui_handle_v1 *copy = g_new(axp_ui_handle_v1, 1);
+      *copy = *token;
+      g_signal_connect_data(view, "state-set", G_CALLBACK(on_state_set), copy,
+                            (GClosureNotify)g_free, 0);
+      show_switch(GTK_SWITCH(view), text);
+      break;
+    }
     default:
       return AXP_UI_UNSUPPORTED;
   }
@@ -87,6 +120,7 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
 static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   (void)ctx;
   GtkWidget *view = g_views[id];
+  if (GTK_IS_SWITCH(view)) return show_switch(GTK_SWITCH(view), text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   if (GTK_IS_BUTTON(view)) gtk_button_set_label(GTK_BUTTON(view), text);
   else if (GTK_IS_LABEL(view)) gtk_label_set_text(GTK_LABEL(view), text);
   else return AXP_UI_UNSUPPORTED;
@@ -112,7 +146,14 @@ static void quarantined(void *ctx, axp_ui_result why) {
 
 static int smoke_press(void *ctx, uint32_t node) {
   (void)ctx;
-  if (node > AXP_UI_MAX_NODES || !g_views[node] || !GTK_IS_BUTTON(g_views[node])) return 0;
+  if (node > AXP_UI_MAX_NODES || !g_views[node]) return 0;
+  if (GTK_IS_SWITCH(g_views[node])) {
+    /* The property change a pointer toggle ends in; it emits state-set. */
+    GtkSwitch *view = GTK_SWITCH(g_views[node]);
+    gtk_switch_set_active(view, !gtk_switch_get_active(view));
+    return 1;
+  }
+  if (!GTK_IS_BUTTON(g_views[node])) return 0;
   /* Emits the same signal a pointer click ends in. */
   g_signal_emit_by_name(g_views[node], "clicked");
   return 1;
@@ -122,7 +163,8 @@ static int smoke_read(void *ctx, uint32_t node, char *out, size_t capacity) {
   (void)ctx;
   if (node > AXP_UI_MAX_NODES || !g_views[node]) return 0;
   const char *text = NULL;
-  if (GTK_IS_BUTTON(g_views[node])) text = gtk_button_get_label(GTK_BUTTON(g_views[node]));
+  if (GTK_IS_SWITCH(g_views[node])) text = gtk_switch_get_active(GTK_SWITCH(g_views[node])) ? "1" : "0";
+  else if (GTK_IS_BUTTON(g_views[node])) text = gtk_button_get_label(GTK_BUTTON(g_views[node]));
   else if (GTK_IS_LABEL(g_views[node])) text = gtk_label_get_text(GTK_LABEL(g_views[node]));
   if (!text || strlen(text) >= capacity) return 0;
   strcpy(out, text);

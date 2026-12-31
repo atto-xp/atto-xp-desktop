@@ -22,7 +22,7 @@ fn check(win: &str, mac: &str, linux: &str) -> Result<(), String> {
         (
             "win-unknown-kind",
             "win",
-            "if (kind != AXP_NODE_COLUMN && kind != AXP_NODE_ROW && kind != AXP_NODE_TEXT && kind != AXP_NODE_BUTTON)\n    return AXP_UI_UNSUPPORTED;",
+            "if (kind != AXP_NODE_COLUMN && kind != AXP_NODE_ROW && !is_control(kind))\n    return AXP_UI_UNSUPPORTED;",
         ),
         ("mac-scheduled-pointer", "mac", "axp_drain_accepts(&g_epoch, ticket, (uintptr_t)g_app)"),
         ("mac-teardown", "mac", "axp_drain_retire(&g_epoch, (uintptr_t)retiring);"),
@@ -92,7 +92,7 @@ fn real_win32_parent_authority_guard_mutation() {
 #[test]
 fn real_win32_unknown_kind_guard_mutation() {
     let (win, mac, linux) = sources();
-    let mutated = mutate_once(&win, "kind != AXP_NODE_BUTTON)\n    return AXP_UI_UNSUPPORTED;", "kind != AXP_NODE_BUTTON)\n    return AXP_UI_OK;");
+    let mutated = mutate_once(&win, "!is_control(kind))\n    return AXP_UI_UNSUPPORTED;", "!is_control(kind))\n    return AXP_UI_OK;");
     assert!(check(&mutated, &mac, &linux).unwrap_err().contains("win-unknown-kind"));
     println!("ATTOXP_WIN32_UNKNOWN_KIND_SOURCE_MUTANT_CAUGHT");
 }
