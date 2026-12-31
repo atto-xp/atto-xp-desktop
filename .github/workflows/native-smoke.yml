@@ -29,6 +29,10 @@ jobs:
         run: |
           mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/switch_app/guest.c -o .build/switch.ll
           AXP_APP_NAME=switch AXP_GUEST_LL=$PWD/.build/switch.ll AXP_SMOKE_C=$PWD/tests/switch_app/smoke.c AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/switch.png bash scripts/build-unix.sh
+      - name: Slider on a real NSSlider
+        run: |
+          mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/slider_app/guest.c -o .build/slider.ll
+          AXP_APP_NAME=slider AXP_GUEST_LL=$PWD/.build/slider.ll AXP_SMOKE_C=$PWD/tests/slider_app/smoke.c AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/slider.png bash scripts/build-unix.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
         if: always()
         with:
@@ -58,6 +62,10 @@ jobs:
         run: |
           mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/switch_app/guest.c -o .build/switch.ll
           AXP_APP_NAME=switch AXP_GUEST_LL=$PWD/.build/switch.ll AXP_SMOKE_C=$PWD/tests/switch_app/smoke.c AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
+      - name: Slider on a real GtkScale
+        run: |
+          mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/slider_app/guest.c -o .build/slider.ll
+          AXP_APP_NAME=slider AXP_GUEST_LL=$PWD/.build/slider.ll AXP_SMOKE_C=$PWD/tests/slider_app/smoke.c AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
   windows:
     runs-on: windows-2022
     timeout-minutes: 15
@@ -89,4 +97,14 @@ jobs:
           $env:AXP_APP_NAME = 'switch'; $env:AXP_ACTION = 'smoke'
           $env:AXP_GUEST_LL = "$PWD/.build/switch.ll"
           $env:AXP_SMOKE_C = "$PWD/tests/switch_app/smoke.c"
+          ./scripts/build-windows.ps1
+      - name: Slider on a real Win32 trackbar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .build | Out-Null
+          clang -std=c11 -O1 -S -emit-llvm tests/slider_app/guest.c -o .build/slider.ll
+          if ($LASTEXITCODE -ne 0) { throw 'guest compile failed' }
+          $env:AXP_APP_NAME = 'slider'; $env:AXP_ACTION = 'smoke'
+          $env:AXP_GUEST_LL = "$PWD/.build/slider.ll"
+          $env:AXP_SMOKE_C = "$PWD/tests/slider_app/smoke.c"
           ./scripts/build-windows.ps1
