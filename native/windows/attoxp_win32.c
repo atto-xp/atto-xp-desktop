@@ -288,9 +288,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
       return 0;
     }
     case WM_HSCROLL: {
-      /* TB_ENDTRACK comes once, when the user lets go of the mouse or key. As with
-       * WM_COMMAND, the message must name one of our own live sliders. */
-      if (LOWORD(wparam) != TB_ENDTRACK || !lparam || !g_app) return 0;
+      /* Letting go of a key sends TB_ENDTRACK and a wheel notch sends only
+       * TB_THUMBPOSITION. A drag ends in both: the first puts the slider back, so
+       * the second finds nothing to report. As with WM_COMMAND, the message must
+       * name one of our own live sliders. */
+      if ((LOWORD(wparam) != TB_ENDTRACK && LOWORD(wparam) != TB_THUMBPOSITION) || !lparam || !g_app) return 0;
       for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
         node *n = &g_nodes[id];
         if (!n->live || n->kind != AXP_NODE_SLIDER || n->hwnd != (HWND)lparam) continue;
