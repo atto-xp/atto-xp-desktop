@@ -78,13 +78,6 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-      - name: Trackbar probe (temporary)
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path .build | Out-Null
-          clang -std=c11 -O1 -D_CRT_SECURE_NO_WARNINGS tests/slider_app/trackbar_probe.c -luser32 -lcomctl32 -o .build/probe.exe
-          if ($LASTEXITCODE -ne 0) { throw 'probe compile failed' }
-          .build/probe.exe
       - name: Counter on real Win32 controls
         shell: pwsh
         run: |
