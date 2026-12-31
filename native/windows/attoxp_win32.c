@@ -1,10 +1,11 @@
-/* Win32 adapter: AttoXP nodes as real STATIC and BUTTON controls. Win32 has no
- * layout containers, so columns and rows are tracked here and laid out by hand. */
+/* Win32 adapter: AttoXP nodes as real STATIC, BUTTON and trackbar controls. Win32 has
+ * no layout containers, so columns and rows are tracked here and laid out by hand. */
 #ifndef UNICODE
 #define UNICODE
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commctrl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,12 +21,15 @@
 #define BUTTON_HEIGHT 32
 #define TEXT_HEIGHT 24
 #define SWITCH_SIZE 24
+#define SLIDER_WIDTH 200
+#define SLIDER_HEIGHT 32
 
 typedef struct node {
   HWND hwnd; /* NULL for containers */
   uint32_t kind, parent;
   int width, height;
   axp_ui_handle_v1 token;
+  axp_wire_slider slider; /* what the guest last said */
   int live;
 } node;
 
@@ -40,7 +44,9 @@ static int g_exit_code;
 
 static int is_pressable(uint32_t kind) { return kind == AXP_NODE_BUTTON || kind == AXP_NODE_SWITCH; }
 /* Kinds with their own window. The rest are containers. */
-static int is_control(uint32_t kind) { return kind == AXP_NODE_TEXT || is_pressable(kind); }
+static int is_control(uint32_t kind) {
+  return kind == AXP_NODE_TEXT || kind == AXP_NODE_SLIDER || is_pressable(kind);
+}
 
 static int is_ui(void *ctx) { (void)ctx; return GetCurrentThreadId() == g_ui_thread; }
 
@@ -98,6 +104,11 @@ static void measure(node *n, const wchar_t *text) {
     n->width = n->height = SWITCH_SIZE;
     return;
   }
+  if (n->kind == AXP_NODE_SLIDER) {
+    n->width = SLIDER_WIDTH;
+    n->height = SLIDER_HEIGHT;
+    return;
+  }
   HDC dc = GetDC(g_window);
   HGDIOBJ old = SelectObject(dc, g_font);
   SIZE size = {0, 0};
@@ -113,6 +124,15 @@ static void measure(node *n, const wchar_t *text) {
 static int show_switch(HWND box, const char *text) {
   if (strcmp(text, "0") != 0 && strcmp(text, "1") != 0) return 0;
   SendMessageW(box, BM_SETCHECK, text[0] == '1' ? BST_CHECKED : BST_UNCHECKED, 0);
+  return 1;
+}
+
+/* Trackbar positions are 32-bit, so it runs from 0 to max - min. */
+static int show_slider(node *n, const char *text) {
+  if (!axp_wire_parse_slider((const uint8_t *)text, strlen(text), &n->slider)) return 0;
+  SendMessageW(n->hwnd, TBM_SETRANGEMIN, FALSE, 0);
+  SendMessageW(n->hwnd, TBM_SETRANGEMAX, FALSE, (LPARAM)(n->slider.max - n->slider.min));
+  SendMessageW(n->hwnd, TBM_SETPOS, TRUE, (LPARAM)(n->slider.value - n->slider.min));
   return 1;
 }
 
@@ -132,12 +152,16 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
     wchar_t wide[AXP_UI_MAX_TEXT_BYTES + 1u];
     if (!to_wide(text, wide, (int)(AXP_UI_MAX_TEXT_BYTES + 1u))) return AXP_UI_BAD_ARGUMENT;
     const DWORD style = WS_CHILD | WS_VISIBLE |
-                        (kind == AXP_NODE_BUTTON ? BS_PUSHBUTTON : kind == AXP_NODE_SWITCH ? BS_CHECKBOX : SS_LEFT);
-    n->hwnd = CreateWindowExW(0, is_pressable(kind) ? L"BUTTON" : L"STATIC",
-                              kind == AXP_NODE_SWITCH ? L"" : wide, style, 0, 0, 10, 10,
+                        (kind == AXP_NODE_BUTTON   ? BS_PUSHBUTTON
+                         : kind == AXP_NODE_SWITCH ? BS_CHECKBOX
+                         : kind == AXP_NODE_SLIDER ? TBS_HORZ | TBS_NOTICKS
+                                                   : SS_LEFT);
+    const wchar_t *cls = kind == AXP_NODE_SLIDER ? TRACKBAR_CLASSW : is_pressable(kind) ? L"BUTTON" : L"STATIC";
+    n->hwnd = CreateWindowExW(0, cls, kind == AXP_NODE_SWITCH || kind == AXP_NODE_SLIDER ? L"" : wide, style, 0, 0, 10, 10,
                               g_window, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
     if (!n->hwnd) return AXP_UI_UNSUPPORTED;
     if (kind == AXP_NODE_SWITCH && !show_switch(n->hwnd, text)) return AXP_UI_BAD_ARGUMENT;
+    if (kind == AXP_NODE_SLIDER && !show_slider(n, text)) return AXP_UI_BAD_ARGUMENT;
     SendMessageW(n->hwnd, WM_SETFONT, (WPARAM)g_font, TRUE);
     measure(n, wide);
     if (token) n->token = *token;
@@ -150,6 +174,8 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   (void)ctx;
   if (g_nodes[id].kind == AXP_NODE_SWITCH)
     return show_switch(g_nodes[id].hwnd, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
+  if (g_nodes[id].kind == AXP_NODE_SLIDER)
+    return show_slider(&g_nodes[id], text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   wchar_t wide[AXP_UI_MAX_TEXT_BYTES + 1u];
   if (!to_wide(text, wide, (int)(AXP_UI_MAX_TEXT_BYTES + 1u))) return AXP_UI_BAD_ARGUMENT;
   if (!SetWindowTextW(g_nodes[id].hwnd, wide)) return AXP_UI_UNSUPPORTED;
@@ -184,9 +210,25 @@ static int smoke_press(void *ctx, uint32_t id) {
   return 1;
 }
 
+static int smoke_pick(void *ctx, uint32_t id, int64_t value) {
+  (void)ctx;
+  if (id > AXP_UI_MAX_NODES || !g_nodes[id].live || g_nodes[id].kind != AXP_NODE_SLIDER) return 0;
+  /* The message a drag or key press ends in. */
+  SendMessageW(g_nodes[id].hwnd, TBM_SETPOS, TRUE, (LPARAM)(value - g_nodes[id].slider.min));
+  SendMessageW(g_window, WM_HSCROLL, TB_ENDTRACK, (LPARAM)g_nodes[id].hwnd);
+  return 1;
+}
+
 static int smoke_read(void *ctx, uint32_t id, char *out, size_t capacity) {
   (void)ctx;
   if (id > AXP_UI_MAX_NODES || !g_nodes[id].hwnd) return 0;
+  if (g_nodes[id].kind == AXP_NODE_SLIDER) {
+    const long long min = g_nodes[id].slider.min;
+    const int n = snprintf(out, capacity, "%lld %lld %lld",
+                           min + (long long)SendMessageW(g_nodes[id].hwnd, TBM_GETPOS, 0, 0), min,
+                           min + (long long)SendMessageW(g_nodes[id].hwnd, TBM_GETRANGEMAX, 0, 0));
+    return n > 0 && (size_t)n < capacity;
+  }
   if (g_nodes[id].kind == AXP_NODE_SWITCH) {
     if (capacity < 2) return 0;
     strcpy(out, SendMessageW(g_nodes[id].hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED ? "1" : "0");
@@ -225,8 +267,22 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         axp_app_press(g_app, g_nodes[id].token);
       return 0;
     }
+    case WM_HSCROLL: {
+      /* TB_ENDTRACK comes once, when the user lets go of the mouse or key. As with
+       * WM_COMMAND, the message must name one of our own live sliders. */
+      if (LOWORD(wparam) != TB_ENDTRACK || !lparam || !g_app) return 0;
+      for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
+        node *n = &g_nodes[id];
+        if (!n->live || n->kind != AXP_NODE_SLIDER || n->hwnd != (HWND)lparam) continue;
+        const int64_t picked = n->slider.min + (int64_t)SendMessageW(n->hwnd, TBM_GETPOS, 0, 0);
+        SendMessageW(n->hwnd, TBM_SETPOS, TRUE, (LPARAM)(n->slider.value - n->slider.min));
+        if (picked != n->slider.value) axp_app_press_slider(g_app, n->token, picked);
+        break;
+      }
+      return 0;
+    }
     case WM_TIMER: {
-      static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read, smoke_ready};
+      static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read, smoke_ready, smoke_pick};
       const axp_smoke_status status = axp_smoke_tick(&g_smoke, g_app, &driver);
       if (status != AXP_SMOKE_RUNNING) {
         KillTimer(hwnd, SMOKE_TIMER);
@@ -250,6 +306,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 int main(void) {
   g_ui_thread = GetCurrentThreadId();
   SetProcessDPIAware();
+  const INITCOMMONCONTROLSEX controls = {sizeof controls, ICC_BAR_CLASSES};
+  InitCommonControlsEx(&controls);
   HINSTANCE instance = GetModuleHandleW(NULL);
   WNDCLASSW cls = {0};
   cls.lpfnWndProc = window_proc;

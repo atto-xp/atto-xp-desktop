@@ -66,6 +66,70 @@ static gboolean on_state_set(GtkSwitch *view, gboolean on, gpointer data) {
   return TRUE;
 }
 
+/* A GtkScale runs from 0 to max - min, because a double can't hold every i64
+ * exactly. GTK has no "let go" signal, so on_slider_event watches for it. */
+typedef struct slider_state {
+  axp_ui_handle_v1 token;
+  axp_wire_slider guest;
+  int dragging;
+} slider_state;
+
+static slider_state *slider_of(GtkWidget *view) { return g_object_get_data(G_OBJECT(view), "axp-slider"); }
+
+static int show_slider(GtkWidget *view, const char *text) {
+  slider_state *s = slider_of(view);
+  if (!axp_wire_parse_slider((const uint8_t *)text, strlen(text), &s->guest)) return 0;
+  gtk_range_set_range(GTK_RANGE(view), 0, (double)(s->guest.max - s->guest.min));
+  gtk_range_set_value(GTK_RANGE(view), (double)(s->guest.value - s->guest.min));
+  return 1;
+}
+
+/* Puts the slider back and lets the guest decide. */
+static void slider_picked(GtkWidget *view, double offset) {
+  slider_state *s = slider_of(view);
+  const int64_t span = s->guest.max - s->guest.min;
+  const int64_t steps = offset <= 0 ? 0 : offset >= (double)span ? span : (int64_t)(offset + 0.5);
+  const int64_t picked = s->guest.min + steps;
+  gtk_range_set_value(GTK_RANGE(view), (double)(s->guest.value - s->guest.min));
+  if (picked != s->guest.value) axp_app_press_slider(g_app, s->token, picked);
+}
+
+/* Only user input emits change-value. During a drag let the thumb follow. */
+static gboolean on_change_value(GtkRange *range, GtkScrollType scroll, double offset, gpointer data) {
+  (void)scroll;
+  (void)data;
+  if (slider_of(GTK_WIDGET(range))->dragging) return FALSE;
+  slider_picked(GTK_WIDGET(range), offset); /* keyboard or scroll wheel */
+  return TRUE;
+}
+
+static gboolean on_slider_event(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data) {
+  (void)data;
+  GtkWidget *view = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+  slider_state *s = slider_of(view);
+  switch (gdk_event_get_event_type(event)) {
+    case GDK_BUTTON_PRESS:
+    case GDK_TOUCH_BEGIN:
+      s->dragging = 1;
+      break;
+    case GDK_BUTTON_RELEASE:
+    case GDK_TOUCH_END:
+      if (s->dragging) {
+        s->dragging = 0;
+        slider_picked(view, gtk_range_get_value(GTK_RANGE(view)));
+      }
+      break;
+    case GDK_TOUCH_CANCEL:
+    case GDK_GRAB_BROKEN:
+      s->dragging = 0;
+      gtk_range_set_value(GTK_RANGE(view), (double)(s->guest.value - s->guest.min));
+      break;
+    default:
+      break;
+  }
+  return FALSE; /* GtkScale still handles the event */
+}
+
 static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t parent,
                                  const char *text, const axp_ui_handle_v1 *token) {
   (void)ctx;
@@ -101,6 +165,24 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
       show_switch(GTK_SWITCH(view), text);
       break;
     }
+    case AXP_NODE_SLIDER: {
+      axp_wire_slider range;
+      if (!axp_wire_parse_slider((const uint8_t *)text, strlen(text), &range)) return AXP_UI_BAD_ARGUMENT;
+      view = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 1, 1);
+      gtk_scale_set_draw_value(GTK_SCALE(view), FALSE);
+      gtk_widget_set_size_request(view, 200, -1);
+      gtk_widget_set_halign(view, GTK_ALIGN_START);
+      slider_state *s = g_new0(slider_state, 1);
+      s->token = *token;
+      g_object_set_data_full(G_OBJECT(view), "axp-slider", s, g_free);
+      show_slider(view, text);
+      g_signal_connect(view, "change-value", G_CALLBACK(on_change_value), NULL);
+      GtkEventController *events = gtk_event_controller_legacy_new();
+      gtk_event_controller_set_propagation_phase(events, GTK_PHASE_CAPTURE);
+      g_signal_connect(events, "event", G_CALLBACK(on_slider_event), NULL);
+      gtk_widget_add_controller(view, events);
+      break;
+    }
     default:
       return AXP_UI_UNSUPPORTED;
   }
@@ -121,6 +203,7 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   (void)ctx;
   GtkWidget *view = g_views[id];
   if (GTK_IS_SWITCH(view)) return show_switch(GTK_SWITCH(view), text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
+  if (GTK_IS_SCALE(view)) return show_slider(view, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   if (GTK_IS_BUTTON(view)) gtk_button_set_label(GTK_BUTTON(view), text);
   else if (GTK_IS_LABEL(view)) gtk_label_set_text(GTK_LABEL(view), text);
   else return AXP_UI_UNSUPPORTED;
@@ -159,10 +242,27 @@ static int smoke_press(void *ctx, uint32_t node) {
   return 1;
 }
 
+static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
+  (void)ctx;
+  if (node > AXP_UI_MAX_NODES || !g_views[node] || !GTK_IS_SCALE(g_views[node])) return 0;
+  /* The signal a keyboard or scroll wheel change ends in. */
+  gboolean handled = FALSE;
+  g_signal_emit_by_name(g_views[node], "change-value", GTK_SCROLL_JUMP,
+                        (double)(value - slider_of(g_views[node])->guest.min), &handled);
+  return handled;
+}
+
 static int smoke_read(void *ctx, uint32_t node, char *out, size_t capacity) {
   (void)ctx;
   if (node > AXP_UI_MAX_NODES || !g_views[node]) return 0;
   const char *text = NULL;
+  if (GTK_IS_SCALE(g_views[node])) {
+    GtkRange *range = GTK_RANGE(g_views[node]);
+    const long long min = slider_of(g_views[node])->guest.min;
+    const int n = snprintf(out, capacity, "%lld %lld %lld", min + (long long)(gtk_range_get_value(range) + 0.5), min,
+                           min + (long long)gtk_adjustment_get_upper(gtk_range_get_adjustment(range)));
+    return n > 0 && (size_t)n < capacity;
+  }
   if (GTK_IS_SWITCH(g_views[node])) text = gtk_switch_get_active(GTK_SWITCH(g_views[node])) ? "1" : "0";
   else if (GTK_IS_BUTTON(g_views[node])) text = gtk_button_get_label(GTK_BUTTON(g_views[node]));
   else if (GTK_IS_LABEL(g_views[node])) text = gtk_label_get_text(GTK_LABEL(g_views[node]));
@@ -177,7 +277,7 @@ static int smoke_ready(void *ctx) {
 }
 
 static gboolean smoke_tick(gpointer data) {
-  static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read, smoke_ready};
+  static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read, smoke_ready, smoke_pick};
   const axp_smoke_status status = axp_smoke_tick(&g_smoke, g_app, &driver);
   if (status == AXP_SMOKE_RUNNING) return G_SOURCE_CONTINUE;
   char line[512];

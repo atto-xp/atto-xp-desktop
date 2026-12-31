@@ -1,5 +1,5 @@
-/* AppKit adapter: AttoXP nodes as real NSStackView, NSTextField, NSButton
- * and NSSwitch. */
+/* AppKit adapter: AttoXP nodes as real NSStackView, NSTextField, NSButton,
+ * NSSwitch and NSSlider. */
 #import <Cocoa/Cocoa.h>
 #include "attoxp_app.h"
 #include "attoxp_smoke.h"
@@ -26,9 +26,18 @@ static NSWindow *g_window;
 @implementation AXPSwitch
 @end
 
+/* Runs from 0 to max - min, because a double can't hold every i64 exactly. */
+@interface AXPSlider : NSSlider
+@property(nonatomic) axp_ui_handle_v1 pressToken;
+@property(nonatomic) axp_wire_slider guest;
+@end
+@implementation AXPSlider
+@end
+
 @interface AXPTarget : NSObject <NSApplicationDelegate, NSWindowDelegate>
 - (void)pressed:(AXPButton *)sender;
 - (void)toggled:(AXPSwitch *)sender;
+- (void)slid:(AXPSlider *)sender;
 @end
 
 static AXPTarget *g_target;
@@ -39,6 +48,16 @@ static int show_switch(AXPSwitch *view, const char *text) {
   if (strcmp(text, "0") != 0 && strcmp(text, "1") != 0) return 0;
   view.guestState = text[0] == '1' ? NSControlStateValueOn : NSControlStateValueOff;
   view.state = view.guestState;
+  return 1;
+}
+
+static int show_slider(AXPSlider *view, const char *text) {
+  axp_wire_slider guest;
+  if (!axp_wire_parse_slider((const uint8_t *)text, strlen(text), &guest)) return 0;
+  view.guest = guest;
+  view.minValue = 0;
+  view.maxValue = (double)(guest.max - guest.min);
+  view.doubleValue = (double)(guest.value - guest.min);
   return 1;
 }
 
@@ -89,6 +108,17 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
       view = toggle;
       break;
     }
+    case AXP_NODE_SLIDER: {
+      AXPSlider *slider = [[AXPSlider alloc] init];
+      if (!show_slider(slider, text)) return AXP_UI_BAD_ARGUMENT;
+      slider.pressToken = *token;
+      slider.target = g_target;
+      slider.action = @selector(slid:);
+      slider.continuous = NO; /* one action, when the user lets go */
+      [slider.widthAnchor constraintEqualToConstant:200].active = YES;
+      view = slider;
+      break;
+    }
     default:
       return AXP_UI_UNSUPPORTED;
   }
@@ -112,6 +142,7 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   (void)ctx;
   NSView *view = g_views[id];
   if ([view isKindOfClass:[AXPSwitch class]]) return show_switch((AXPSwitch *)view, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
+  if ([view isKindOfClass:[AXPSlider class]]) return show_slider((AXPSlider *)view, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   if ([view isKindOfClass:[NSButton class]]) ((NSButton *)view).title = ns(text);
   else if ([view isKindOfClass:[NSTextField class]]) ((NSTextField *)view).stringValue = ns(text);
   else return AXP_UI_UNSUPPORTED;
@@ -145,13 +176,26 @@ static int smoke_press(void *ctx, uint32_t node) {
   return 1;
 }
 
+static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
+  (void)ctx;
+  if (node > AXP_UI_MAX_NODES || g_views[node].window == nil || ![g_views[node] isKindOfClass:[AXPSlider class]]) return 0;
+  AXPSlider *slider = (AXPSlider *)g_views[node];
+  slider.doubleValue = (double)(value - slider.guest.min);
+  return [slider sendAction:slider.action to:slider.target];
+}
+
 static int smoke_read(void *ctx, uint32_t node, char *out, size_t capacity) {
   (void)ctx;
   if (node > AXP_UI_MAX_NODES || g_views[node].window == nil) return 0;
   NSView *view = g_views[node];
   NSString *text = nil;
   if ([view isKindOfClass:[AXPSwitch class]]) text = ((AXPSwitch *)view).state == NSControlStateValueOn ? @"1" : @"0";
-  else if ([view isKindOfClass:[NSButton class]]) text = ((NSButton *)view).title;
+  else if ([view isKindOfClass:[AXPSlider class]]) {
+    AXPSlider *slider = (AXPSlider *)view;
+    const long long min = slider.guest.min;
+    text = [NSString stringWithFormat:@"%lld %lld %lld", min + llround(slider.doubleValue), min,
+                                      min + llround(slider.maxValue)];
+  } else if ([view isKindOfClass:[NSButton class]]) text = ((NSButton *)view).title;
   else if ([view isKindOfClass:[NSTextField class]]) text = ((NSTextField *)view).stringValue;
   if (!text) return 0;
   return [text getCString:out maxLength:capacity encoding:NSUTF8StringEncoding];
@@ -179,6 +223,13 @@ static void write_screenshot(NSString *path) {
 - (void)toggled:(AXPSwitch *)sender {
   sender.state = sender.guestState;
   axp_app_press(g_app, sender.pressToken);
+}
+
+- (void)slid:(AXPSlider *)sender {
+  const axp_wire_slider guest = sender.guest;
+  const int64_t picked = guest.min + llround(sender.doubleValue);
+  sender.doubleValue = (double)(guest.value - guest.min);
+  if (picked != guest.value) axp_app_press_slider(g_app, sender.pressToken, picked);
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
@@ -248,7 +299,7 @@ static void write_screenshot(NSString *path) {
     return;
   }
   if (getenv("AXP_SMOKE")) {
-    _driver = (axp_smoke_driver){NULL, smoke_press, smoke_read, smoke_ready};
+    _driver = (axp_smoke_driver){NULL, smoke_press, smoke_read, smoke_ready, smoke_pick};
     axp_smoke_begin(&_smoke, axp_smoke_linked());
     _timer = [NSTimer scheduledTimerWithTimeInterval:0.02
                                               target:self

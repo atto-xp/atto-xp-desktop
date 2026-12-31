@@ -30,7 +30,7 @@ Invoke-Checked clang @(
   "$vendor/atto-xp-runtime/native/attoxp_handle_table.c",
   "$vendor/atto-xp-runtime/native/attoxp_smoke.c",
   $smoke, "$root/native/windows/attoxp_win32.c", $guestObject,
-  '-luser32', '-lgdi32', '-lbcrypt', '-o', $binary)
+  '-luser32', '-lgdi32', '-lcomctl32', '-lbcrypt', '-o', $binary)
 
 # Revalidate IR bytes after linking, before executing the app.
 & "$PSScriptRoot/verify-pinned-guest.ps1" | Out-Null
