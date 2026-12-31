@@ -103,6 +103,10 @@ static void measure(node *n, const wchar_t *text) {
 static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t parent,
                                  const char *text, const axp_ui_handle_v1 *token) {
   (void)ctx;
+  /* layout() treats anything that is not text or a button as a container, so an
+   * unknown kind must be refused here or it becomes an invisible empty row. */
+  if (kind != AXP_NODE_COLUMN && kind != AXP_NODE_ROW && kind != AXP_NODE_TEXT && kind != AXP_NODE_BUTTON)
+    return AXP_UI_UNSUPPORTED;
   node *n = &g_nodes[id];
   memset(n, 0, sizeof *n);
   n->kind = kind;
