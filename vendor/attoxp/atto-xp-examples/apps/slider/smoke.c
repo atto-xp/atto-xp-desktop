@@ -1,4 +1,4 @@
-/* Real-widget script for the slider. Ids are node index + 1:
+/* Real-widget script for the slider test app. Ids are node index + 1:
  * 2 volume text, 3 volume slider, 4 slider with values above 2^53. */
 #include "attoxp_smoke.h"
 
