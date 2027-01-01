@@ -101,6 +101,26 @@ static int in_order(void) {
   return child == NULL;
 }
 
+/* Two buttons that look the same, rebuilt as `after` of them behind a new text. Returns
+ * which one has the focus, from 1, if the second had it before. */
+static int focus_after_rebuild(int after) {
+  const axp_ui_handle_v1 none = {0};
+  const uint32_t first = AXP_UI_MAX_NODES - 4;
+  for (uint32_t n = 0; n < 2; ++n) create_node(NULL, first + n, AXP_NODE_BUTTON, 1, "Delete", &none);
+  committed(NULL, 0);
+  SetFocus(g_nodes[first + 1].hwnd);
+  for (uint32_t n = 2; n-- > 0;) remove_node(NULL, first + n);
+  create_node(NULL, first, AXP_NODE_TEXT, 1, "new", NULL);
+  for (int n = 1; n <= after; ++n) create_node(NULL, first + (uint32_t)n, AXP_NODE_BUTTON, 1, "Delete", &none);
+  committed(NULL, 0);
+  int focused = 0;
+  for (int n = 1; n <= after; ++n)
+    if (GetFocus() == g_nodes[first + (uint32_t)n].hwnd) focused = n;
+  for (int n = after; n >= 0; --n) remove_node(NULL, first + (uint32_t)n);
+  committed(NULL, 0);
+  return focused;
+}
+
 /* Asks UI Automation, as Narrator does, from another thread. */
 static const GUID UIA = {0xff48dba4, 0x60ef, 0x4201, {0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e}};
 static const GUID UIA_IID = {0x30cbe57d, 0xd9d0, 0x452a, {0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee}};
@@ -201,6 +221,10 @@ static void run(HWND window) {
   SetFocus(window);
   press_tab(0);
   check("Tab starts at the first control", GetFocus() == field());
+  SetFocus(window);
+  press_tab(1);
+  check("Shift+Tab starts at the last control", GetFocus() == button());
+  SetFocus(field());
   SendMessageW(field(), EM_SETSEL, 4, 4);
   shows("Tab leaves the text alone", "abcd");
   picture("win32-field-typed.bmp");
@@ -246,6 +270,30 @@ static void run(HWND window) {
   pump();
   SetFocus(field());
   shows("a press takes the unfinished word along and clears", "");
+
+  type(L"abcd");
+  pump();
+  SetFocus(button());
+  HWND old = button();
+  SendMessageW(old, WM_KEYDOWN, VK_SPACE, 1);
+  SendMessageW(old, WM_KEYUP, VK_SPACE, (LPARAM)0xC0000001);
+  pump();
+  check("Space presses the button, which is created again", button() != old && !GetWindowTextLengthW(field()));
+  check("the new button has the focus", GetFocus() == button());
+  SendMessageW(window, WM_ACTIVATE, WA_INACTIVE, 0);
+  SetFocus(NULL);
+  old = button();
+  type(L"abcd");
+  pump();
+  check("a rebuild in the background takes no focus", button() != old && GetFocus() == NULL);
+  SendMessageW(window, WM_ACTIVATE, WA_ACTIVE, 0);
+  SetFocus(window);
+  check("the new button gets the focus with the window", GetFocus() == button());
+  check("the second of two equal buttons keeps the focus", focus_after_rebuild(2) == 2);
+  check("no equal button gets the focus if one is gone", focus_after_rebuild(1) == 0);
+  check("no equal button gets the focus if one is new", focus_after_rebuild(3) == 0);
+  SetFocus(field());
+  clear();
 
   type(L"xy");
   SendMessageW(window, WM_ACTIVATE, WA_INACTIVE, 0);
