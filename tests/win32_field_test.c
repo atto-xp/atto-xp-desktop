@@ -269,6 +269,14 @@ static void run(HWND window) {
   SendMessageW(window, WM_ACTIVATE, WA_ACTIVE, 0);
   SetFocus(window);
   check("the new button gets the focus with the window", GetFocus() == button());
+  const axp_ui_handle_v1 none = {0};
+  create_node(NULL, FIRST, AXP_NODE_BUTTON, 1, "Go", &none);
+  committed(NULL, 0);
+  check("the user moves on", focus_on(FIRST));
+  remove_node(NULL, FIRST);
+  committed(NULL, 0);
+  pump();
+  check("the old button does not get the focus when that control goes", !focused());
   SetFocus(field());
   clear();
 

@@ -784,9 +784,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     case WM_ACTIVATE:
       if (LOWORD(wparam) == WA_INACTIVE) g_focus = IsChild(hwnd, GetFocus()) ? GetFocus() : NULL;
       return DefWindowProcW(hwnd, message, wparam, lparam);
-    case WM_SETFOCUS:
-      if (g_focus && IsChild(hwnd, g_focus)) SetFocus(g_focus);
+    case WM_SETFOCUS: {
+      const HWND back = g_focus;
+      g_focus = NULL; /* it is out of date once the user moves on */
+      if (back && IsChild(hwnd, back)) SetFocus(back);
       return 0;
+    }
     case WM_HSCROLL: {
       /* Letting go of a key sends TB_ENDTRACK and a wheel notch sends only
        * TB_THUMBPOSITION. A drag ends in both: the first puts the slider back, so

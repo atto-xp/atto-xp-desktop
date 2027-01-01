@@ -39,41 +39,27 @@ static int focus_after_rebuild(uint32_t kind, const char *text, const char *new_
   return now > FIRST ? (int)(now - FIRST) : now ? -1 : 0;
 }
 
-/* The first of two stays and only the second is created again. */
-static int focus_stays(void) {
+/* Four buttons, or labels if the text starts with #. The first `stay` of them stay and the
+ * rest are created again, all with the texts in `after`. Returns which one has the focus,
+ * from 1, if `focus` had it before; 0 if nothing has it. */
+static uint32_t focus_moves(uint32_t focus, uint32_t stay, const char *const before[4], const char *const after[4]) {
   const axp_ui_handle_v1 none = {0};
-  create_node(NULL, FIRST, AXP_NODE_BUTTON, 1, "Delete", &none);
-  create_node(NULL, FIRST + 1, AXP_NODE_BUTTON, 1, "Delete", &none);
+  for (uint32_t n = 0; n < 4; ++n)
+    create_node(NULL, FIRST + n, *before[n] == '#' ? AXP_NODE_TEXT : AXP_NODE_BUTTON, 1, before[n], &none);
   committed(NULL, 0);
-  focus_on(FIRST);
-  remove_node(NULL, FIRST + 1);
-  create_node(NULL, FIRST + 1, AXP_NODE_BUTTON, 1, "Delete", &none);
-  committed(NULL, 0);
-  pump();
-  const int stays = focused() == FIRST;
-  remove_node(NULL, FIRST + 1);
-  remove_node(NULL, FIRST);
-  committed(NULL, 0);
-  return stays;
-}
-
-/* The last control goes, and the texts of those that stay change in the same commit.
- * `focus` is the node that has the focus before. Returns the one that has it after. */
-static uint32_t focus_after_new_texts(uint32_t focus, const char *const before[3], const char *const after[3]) {
-  const axp_ui_handle_v1 none = {0};
-  for (uint32_t n = 0; n < 3; ++n) create_node(NULL, FIRST + n, AXP_NODE_BUTTON, 1, before[n], &none);
-  committed(NULL, 0);
-  if (!focus_on(FIRST + focus)) check("the control takes the focus", 0);
-  remove_node(NULL, FIRST + 2);
-  for (uint32_t n = 0; n < 2; ++n) set_text(NULL, FIRST + n, after[n]);
-  create_node(NULL, FIRST + 2, AXP_NODE_BUTTON, 1, after[2], &none);
+  if (!focus_on(FIRST + focus - 1)) check("the control takes the focus", 0);
+  for (uint32_t n = 4; n-- > stay;) remove_node(NULL, FIRST + n);
+  for (uint32_t n = 0; n < stay; ++n) set_text(NULL, FIRST + n, after[n]);
+  for (uint32_t n = stay; n < 4; ++n)
+    create_node(NULL, FIRST + n, *after[n] == '#' ? AXP_NODE_TEXT : AXP_NODE_BUTTON, 1, after[n], &none);
   committed(NULL, 0);
   pump();
   const uint32_t now = focused();
-  for (uint32_t n = 3; n-- > 0;) remove_node(NULL, FIRST + n);
+  for (uint32_t n = 4; n-- > 0;) remove_node(NULL, FIRST + n);
   committed(NULL, 0);
-  return now;
+  return now ? now - FIRST + 1 : 0;
 }
+#define TEXTS(...) ((const char *const[4]){__VA_ARGS__})
 
 static void rebuilt_focus_cases(void) {
   char text[64] = "?";
@@ -94,9 +80,14 @@ static void rebuilt_focus_cases(void) {
   check("a switch keeps the focus", focus_after_rebuild(AXP_NODE_SWITCH, "0", "1", 2) == 2);
   check("a slider keeps the focus", focus_after_rebuild(AXP_NODE_SLIDER, "5 0 10", "6 0 10", 2) == 2);
   check("nothing gets the focus if a slider's range is new", focus_after_rebuild(AXP_NODE_SLIDER, "5 0 10", "5 0 20", 2) == 0);
-  check("a button that stays keeps the focus", focus_stays());
+  check("a button that stays keeps the focus",
+        focus_moves(1, 1, TEXTS("Delete", "Delete", "#", "#"), TEXTS("Delete", "Delete", "#", "#")) == 1);
   check("a button that stays keeps the focus if its neighbours get new texts",
-        focus_after_new_texts(1, (const char *const[]){"Delete", "Delete", "Edit"}, (const char *const[]){"Edit", "Delete", "Delete"}) == FIRST + 1);
+        focus_moves(2, 3, TEXTS("Delete", "Delete", "Edit", "#"), TEXTS("Edit", "Delete", "Delete", "Add")) == 2);
   check("a button that stays does not get the focus with the text of one that went",
-        focus_after_new_texts(2, (const char *const[]){"Add", "Edit", "Delete"}, (const char *const[]){"Add", "Delete", "Edit"}) == 0);
+        focus_moves(4, 3, TEXTS("#", "Add", "Edit", "Delete"), TEXTS("#", "Add", "Delete", "Edit")) == 0);
+  check("a button that stays does not count if it gets a new text",
+        focus_moves(3, 1, TEXTS("Delete", "#", "Delete", "#"), TEXTS("Edit", "#", "Delete", "Delete")) == 0);
+  check("a new button keeps the focus if one that stays gets a new text",
+        focus_moves(3, 1, TEXTS("Delete", "#", "Delete", "#"), TEXTS("Edit", "#", "Delete", "#")) == 3);
 }
