@@ -25,7 +25,7 @@
 #define SLIDER_WIDTH 200
 #define SLIDER_HEIGHT 32
 #define FIELD_WIDTH 240
-#define FIELD_HEIGHT 28
+#define FIELD_HEIGHT 24
 
 typedef struct node {
   HWND hwnd; /* NULL for containers */
@@ -429,8 +429,9 @@ static HWND create_field(uint32_t id, int64_t field) {
   if (!s) return NULL;
   s->field = field;
   s->revision = -1;
-  HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10,
-                              g_window, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
+  /* An EDIT sets its margins for the size it has when it gets its font. */
+  HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0,
+                              FIELD_WIDTH, FIELD_HEIGHT, g_window, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
   if (!edit || !SetWindowSubclass(edit, field_proc, 0, 0)) {
     if (edit) DestroyWindow(edit);
     free(s);
