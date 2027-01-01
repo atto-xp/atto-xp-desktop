@@ -676,8 +676,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         finish_typing();
         axp_app_press(g_app, g_nodes[id].token);
       }
-      if (HIWORD(wparam) == EN_CHANGE && id >= 1 && id <= AXP_UI_MAX_NODES && g_nodes[id].live &&
-          g_nodes[id].kind == AXP_NODE_FIELD && (HWND)lparam == g_nodes[id].hwnd)
+      if (HIWORD(wparam) == EN_CHANGE && id >= 1 && id <= AXP_UI_MAX_NODES && lparam &&
+          node_of((HWND)lparam) == &g_nodes[id] && g_nodes[id].kind == AXP_NODE_FIELD)
         report_field(g_nodes[id].hwnd);
       return 0;
     }
