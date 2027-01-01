@@ -227,14 +227,22 @@ static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
     const NSPoint to = [slider convertPoint:NSMakePoint(0, NSMidY(knob)) toView:nil];
     /* mouseDown may read the rest of the drag from the queue itself or, as on macOS 26,
      * return at once. The loop below delivers whatever it left. */
-    [NSApp postEvent:mouse_event(NSEventTypeLeftMouseDragged, NSMakePoint((from.x + to.x) / 2, from.y)) atStart:NO];
-    [NSApp postEvent:mouse_event(NSEventTypeLeftMouseDragged, to) atStart:NO];
-    [NSApp postEvent:mouse_event(NSEventTypeLeftMouseUp, to) atStart:NO];
-    [NSApp sendEvent:mouse_event(NSEventTypeLeftMouseDown, from)];
-    NSEvent *next;
-    while ((next = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp untilDate:nil
-                                         inMode:NSEventTrackingRunLoopMode dequeue:YES]))
-      [NSApp sendEvent:next];
+    for (int way = 0; way < 3; ++way) {
+      fprintf(stderr, "PROBE way=%d active=%d key=%d main=%d knob=%s frame=%s from=%g,%g to=%g,%g val=%g hit=%s\n", way, NSApp.isActive, g_window.isKeyWindow, g_window.isMainWindow, NSStringFromRect(knob).UTF8String, NSStringFromRect(slider.frame).UTF8String, from.x, from.y, to.x, to.y, slider.doubleValue, [[g_window.contentView hitTest:from] className].UTF8String);
+      if (way == 2) { [NSApp activateIgnoringOtherApps:YES]; [g_window makeKeyAndOrderFront:nil]; [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]]; }
+      [NSApp postEvent:mouse_event(NSEventTypeLeftMouseDragged, NSMakePoint((from.x + to.x) / 2, from.y)) atStart:NO];
+      [NSApp postEvent:mouse_event(NSEventTypeLeftMouseDragged, to) atStart:NO];
+      [NSApp postEvent:mouse_event(NSEventTypeLeftMouseUp, to) atStart:NO];
+      if (way == 1) [slider mouseDown:mouse_event(NSEventTypeLeftMouseDown, from)];
+      else [NSApp sendEvent:mouse_event(NSEventTypeLeftMouseDown, from)];
+      fprintf(stderr, "PROBE down done val=%g pending=%u active=%d key=%d\n", slider.doubleValue, axp_app_pending_events(g_app), NSApp.isActive, g_window.isKeyWindow);
+      NSEvent *next;
+      while ((next = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp untilDate:nil inMode:NSEventTrackingRunLoopMode dequeue:YES])) {
+        [NSApp sendEvent:next];
+        fprintf(stderr, "PROBE sent %ld val=%g pending=%u\n", (long)next.type, slider.doubleValue, axp_app_pending_events(g_app));
+      }
+      fprintf(stderr, "PROBE end val=%g pending=%u before=%u\n", slider.doubleValue, axp_app_pending_events(g_app), before);
+    }
     return axp_app_pending_events(g_app) == before + 1; /* reported exactly once */
   }
   slider.doubleValue = (double)(value - slider.guest.min);
@@ -283,6 +291,7 @@ static void write_screenshot(NSString *path) {
 }
 
 - (void)slid:(AXPSlider *)sender {
+  fprintf(stderr, "PROBE slid %g\n", sender.doubleValue);
   const axp_wire_slider guest = sender.guest;
   const int64_t picked = guest.min + llround(sender.doubleValue);
   sender.doubleValue = (double)(guest.value - guest.min);
