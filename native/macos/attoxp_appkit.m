@@ -196,12 +196,19 @@ static int smoke_press(void *ctx, uint32_t node) {
   return 1;
 }
 
+static NSEvent *mouse_event(NSEventType type, NSPoint at) {
+  return [NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                        windowNumber:g_window.windowNumber context:nil eventNumber:0 clickCount:1
+                            pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
+}
+
 static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
   (void)ctx;
   if (node > AXP_UI_MAX_NODES || g_views[node].window == nil || ![g_views[node] isKindOfClass:[AXPSlider class]]) return 0;
   AXPSlider *slider = (AXPSlider *)g_views[node];
-  /* One step up is a real arrow key and one step down is VoiceOver's action, so
-   * the script covers both. Anything else ends like a drag. */
+  /* One step up is a real arrow key, one step down is VoiceOver's action and the
+   * minimum is a real drag to the far left. A drag can't hit other values exactly
+   * on every macOS, so those set the value and send the action a drag ends in. */
   if (value == slider.guest.value + 1) {
     const unichar arrow = NSRightArrowFunctionKey;
     NSString *key = [NSString stringWithCharacters:&arrow length:1];
@@ -213,6 +220,27 @@ static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
     return 1;
   }
   if (value == slider.guest.value - 1) return [slider accessibilityPerformDecrement];
+  if (value == slider.guest.min) {
+    const uint32_t before = axp_app_pending_events(g_app);
+    const NSRect knob = [slider.cell knobRectFlipped:slider.isFlipped];
+    const NSPoint from = [slider convertPoint:NSMakePoint(NSMidX(knob), NSMidY(knob)) toView:nil];
+    const NSPoint to = [slider convertPoint:NSMakePoint(0, NSMidY(knob)) toView:nil];
+    /* On macOS 15 mouseDown reads the rest of the drag from the queue, and uses only
+     * the first move in it. On macOS 26 it returns at once and the loop delivers the
+     * rest. Count after each event, because fetching the next one can drain the app. */
+    [NSApp postEvent:mouse_event(NSEventTypeLeftMouseDragged, to) atStart:NO];
+    [NSApp postEvent:mouse_event(NSEventTypeLeftMouseUp, to) atStart:NO];
+    [NSApp sendEvent:mouse_event(NSEventTypeLeftMouseDown, from)];
+    uint32_t reported = axp_app_pending_events(g_app) - before;
+    NSEvent *next;
+    while (reported == 0 &&
+           (next = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp untilDate:nil
+                                         inMode:NSEventTrackingRunLoopMode dequeue:YES])) {
+      [NSApp sendEvent:next];
+      reported = axp_app_pending_events(g_app) - before;
+    }
+    return reported == 1;
+  }
   slider.doubleValue = (double)(value - slider.guest.min);
   return [slider sendAction:slider.action to:slider.target];
 }
