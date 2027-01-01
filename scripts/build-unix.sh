@@ -44,7 +44,7 @@ if [ "$platform" = macos ]; then
   binary="$bundle/Contents/MacOS/$app"
   clang -fobjc-arc -O2 -g -Wall -Wextra -Werror \
     "-I$vendor/atto-xp-abi/include" "-I$vendor/atto-xp-runtime/include" \
-    "$root/native/macos/attoxp_appkit.m" "${objects[@]}" -framework Cocoa -o "$binary"
+    "${AXP_ADAPTER:-$root/native/macos/attoxp_appkit.m}" "${objects[@]}" -framework Cocoa -o "$binary"
   cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -64,7 +64,7 @@ else
   read -r -a gtk_libs <<< "$(pkg-config --libs gtk4)"
   "$cc" -std=gnu11 -O2 -g -Wall -Wextra "${gtk_flags[@]}" \
     "-I$vendor/atto-xp-abi/include" "-I$vendor/atto-xp-runtime/include" \
-    "$root/native/linux/attoxp_gtk.c" "${objects[@]}" "${gtk_libs[@]}" -pthread -o "$binary"
+    "${AXP_ADAPTER:-$root/native/linux/attoxp_gtk.c}" "${objects[@]}" "${gtk_libs[@]}" -pthread -o "$binary"
 fi
 
 # Detect guest IR replacement between source admission and platform linking.
