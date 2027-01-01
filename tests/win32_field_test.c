@@ -1,5 +1,5 @@
 /* Text field cases the shared smoke script can't reach, on a real EDIT control in a real
- * window. Includes the adapter to look inside it. Build with tests/field_app/guest.c. */
+ * window. Includes the adapter to look inside it. Build with the field app from atto-xp-examples. */
 #define UNICODE
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
