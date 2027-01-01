@@ -1,11 +1,12 @@
-/* Win32 adapter: AttoXP nodes as real STATIC, BUTTON and trackbar controls. Win32 has
- * no layout containers, so columns and rows are tracked here and laid out by hand. */
+/* Win32 adapter: AttoXP nodes as real STATIC, BUTTON, EDIT and trackbar controls. Win32
+ * has no layout containers, so columns and rows are tracked here and laid out by hand. */
 #ifndef UNICODE
 #define UNICODE
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
+#include <imm.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,8 @@
 #define SWITCH_SIZE 24
 #define SLIDER_WIDTH 200
 #define SLIDER_HEIGHT 32
+#define FIELD_WIDTH 240
+#define FIELD_HEIGHT 28
 
 typedef struct node {
   HWND hwnd; /* NULL for containers */
@@ -33,6 +36,15 @@ typedef struct node {
   int live;
 } node;
 
+/* One line of text. The user's typing stays as it is; only a new revision from the
+ * guest replaces it. An input method's unfinished word is not in the EDIT's own text. */
+typedef struct field_state {
+  int64_t field; /* names the field, also when its node is rebuilt */
+  int64_t revision;
+  wchar_t label[AXP_UI_MAX_TEXT_BYTES + 1u], word[AXP_UI_MAX_FIELD_BYTES + 1u];
+  int unsent, replacing;
+} field_state;
+
 static axp_app *g_app;
 static axp_drain_epoch g_epoch = AXP_DRAIN_EPOCH_INIT;
 static node g_nodes[AXP_UI_MAX_NODES + 1u];
@@ -41,12 +53,17 @@ static DWORD g_ui_thread;
 static HFONT g_font;
 static axp_smoke g_smoke;
 static int g_exit_code;
+/* A removed field that the user is typing in. If the same commit creates it again,
+ * this control is used again: a new one would lose the focus, the cursor and any word
+ * the input method has not finished. */
+static HWND g_parked;
+static HWND g_focus; /* gets the focus back when the window becomes active again */
 static int g_letting_go, g_interrupted; /* see slider_proc */
 
 static int is_pressable(uint32_t kind) { return kind == AXP_NODE_BUTTON || kind == AXP_NODE_SWITCH; }
 /* Kinds with their own window. The rest are containers. */
 static int is_control(uint32_t kind) {
-  return kind == AXP_NODE_TEXT || kind == AXP_NODE_SLIDER || is_pressable(kind);
+  return kind == AXP_NODE_TEXT || kind == AXP_NODE_SLIDER || kind == AXP_NODE_FIELD || is_pressable(kind);
 }
 
 static int is_ui(void *ctx) { (void)ctx; return GetCurrentThreadId() == g_ui_thread; }
@@ -110,6 +127,11 @@ static void measure(node *n, const wchar_t *text) {
     n->height = SLIDER_HEIGHT;
     return;
   }
+  if (n->kind == AXP_NODE_FIELD) {
+    n->width = FIELD_WIDTH;
+    n->height = FIELD_HEIGHT;
+    return;
+  }
   HDC dc = GetDC(g_window);
   HGDIOBJ old = SelectObject(dc, g_font);
   SIZE size = {0, 0};
@@ -150,6 +172,270 @@ static LRESULT CALLBACK slider_proc(HWND bar, UINT message, WPARAM wparam, LPARA
   return result;
 }
 
+static field_state *field_of(HWND edit) { return (field_state *)GetWindowLongPtrW(edit, GWLP_USERDATA); }
+
+static node *node_of(HWND hwnd) {
+  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
+    if (g_nodes[id].live && g_nodes[id].hwnd == hwnd) return &g_nodes[id];
+  return NULL;
+}
+
+/* What the user sees. An unfinished word takes the place of the selection. The caller
+ * frees it. */
+static wchar_t *field_text(HWND edit) {
+  const field_state *s = field_of(edit);
+  const size_t length = (size_t)GetWindowTextLengthW(edit), word = wcslen(s->word);
+  wchar_t *text = calloc(length + word + 1, sizeof *text);
+  if (!text) return NULL;
+  GetWindowTextW(edit, text, (int)length + 1);
+  if (word) {
+    DWORD from = 0, to = 0;
+    SendMessageW(edit, EM_GETSEL, (WPARAM)&from, (LPARAM)&to);
+    memmove(text + from + word, text + to, (length - to + 1) * sizeof *text);
+    memcpy(text + from, s->word, word * sizeof *text);
+  }
+  return text;
+}
+
+static void replace_field_text(HWND edit, const wchar_t *text, DWORD cursor) {
+  field_state *s = field_of(edit);
+  s->replacing = 1;
+  SetWindowTextW(edit, text);
+  SendMessageW(edit, EM_SETSEL, cursor, (LPARAM)cursor);
+  SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+  s->replacing = 0;
+}
+
+static int is_high(wchar_t unit) { return unit >= 0xD800 && unit < 0xDC00; }
+static int is_low(wchar_t unit) { return unit >= 0xDC00 && unit < 0xE000; }
+
+/* True if text[at] belongs to the character before it. */
+static int continues(const wchar_t *text, size_t at) {
+  WORD type = 0;
+  if (at == 0) return 0;
+  if (is_low(text[at]) || text[at] == 0x200D || text[at - 1] == 0x200D) return 1;
+  if (is_high(text[at])) return text[at] == 0xD83C && text[at + 1] >= 0xDFFB; /* skin colors */
+  return GetStringTypeW(CT_CTYPE3, text + at, 1, &type) && (type & (C3_NONSPACING | C3_DIACRITIC)) && text[at] > 0x7F &&
+         !(type & C3_ALPHA);
+}
+
+/* Control characters and broken surrogates become spaces, and text that is too long is
+ * cut after a whole character. Returns 0 while only the first half of a typed emoji is
+ * there; Windows sends the other half in the next message. */
+static int tidy_field(HWND edit) {
+  wchar_t *text = field_text(edit);
+  if (!text) return 0;
+  DWORD cursor = 0;
+  SendMessageW(edit, EM_GETSEL, 0, (LPARAM)&cursor);
+  if (cursor && cursor <= wcslen(text) && is_high(text[cursor - 1]) && !is_low(text[cursor])) {
+    free(text);
+    return 0;
+  }
+  int changed = 0;
+  size_t bytes = 0;
+  for (size_t at = 0; text[at]; ++at) {
+    const size_t units = is_high(text[at]) && is_low(text[at + 1]) ? 2 : 1;
+    char utf8[8] = "";
+    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text + at, (int)units, utf8, sizeof utf8, NULL, NULL);
+    if (size <= 0 || !axp_wire_valid_line((const uint8_t *)utf8, (size_t)size)) {
+      text[at] = L' ';
+      changed = 1;
+    }
+    bytes += size > 0 ? (size_t)size : 1;
+    if (bytes > AXP_UI_MAX_FIELD_BYTES) {
+      while (continues(text, at)) --at;
+      text[at] = 0;
+      changed = 1;
+      break;
+    }
+    at += units - 1;
+  }
+  if (changed) replace_field_text(edit, text, cursor);
+  free(text);
+  return 1;
+}
+
+/* Sends the whole text. While an input method is composing, text the runtime refuses
+ * waits until the word is finished. */
+static void report_field(HWND edit) {
+  field_state *s = field_of(edit);
+  const node *n = node_of(edit);
+  if (!g_app || !n || s->replacing) return;
+  s->unsent = 1;
+  if (!s->word[0] && !tidy_field(edit)) return;
+  wchar_t *text = field_text(edit);
+  const int size = text ? WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL) : 0;
+  char *utf8 = size > 0 ? malloc((size_t)size) : NULL;
+  if (utf8 && WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, size, NULL, NULL) == size)
+    s->unsent = axp_app_edit(g_app, n->token, s->revision, utf8, (size_t)size - 1) == AXP_UI_QUOTA;
+  free(utf8);
+  free(text);
+}
+
+/* Tells the input method that the word is over. Some insert the word themselves then,
+ * also later through messages, and others drop it. */
+static void end_composing(HWND edit, int keep) {
+  field_state *s = field_of(edit);
+  if (!s->word[0]) return;
+  wchar_t word[AXP_UI_MAX_FIELD_BYTES + 1u];
+  wcscpy(word, s->word);
+  s->word[0] = 0;
+  wchar_t *before = field_text(edit);
+  const int replacing = s->replacing;
+  s->replacing = 1;
+  HIMC input = ImmGetContext(edit);
+  if (input) {
+    ImmNotifyIME(input, NI_COMPOSITIONSTR, keep ? CPS_COMPLETE : CPS_CANCEL, 0);
+    ImmReleaseContext(edit, input);
+  }
+  MSG typed;
+  while (PeekMessageW(&typed, edit, WM_CHAR, WM_CHAR, PM_REMOVE) || PeekMessageW(&typed, edit, WM_IME_CHAR, WM_IME_CHAR, PM_REMOVE))
+    DispatchMessageW(&typed);
+  s->word[0] = 0;
+  wchar_t *after = field_text(edit);
+  if (keep && before && after && wcscmp(before, after) == 0) SendMessageW(edit, EM_REPLACESEL, TRUE, (LPARAM)word);
+  s->replacing = replacing;
+  free(after);
+  free(before);
+}
+
+/* Before any press, which must see the text the user sees. */
+static void finish_typing(void) {
+  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
+    if (!g_nodes[id].live || g_nodes[id].kind != AXP_NODE_FIELD) continue;
+    end_composing(g_nodes[id].hwnd, 1);
+    report_field(g_nodes[id].hwnd);
+  }
+}
+
+static int show_field(HWND edit, const char *text) {
+  field_state *s = field_of(edit);
+  axp_wire_field guest;
+  if (!axp_wire_parse_field((const uint8_t *)text, strlen(text), &guest)) return 0;
+  const int label = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)guest.label, (int)guest.label_len,
+                                        s->label, (int)AXP_UI_MAX_TEXT_BYTES);
+  s->label[label] = 0;
+  if (guest.revision != s->revision) {
+    wchar_t contents[AXP_UI_MAX_FIELD_BYTES + 1u];
+    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)guest.contents,
+                                           (int)guest.contents_len, contents, (int)AXP_UI_MAX_FIELD_BYTES);
+    contents[length] = 0;
+    s->revision = guest.revision;
+    s->unsent = 0;
+    end_composing(edit, 0);
+    replace_field_text(edit, contents, (DWORD)length);
+  }
+  InvalidateRect(edit, NULL, TRUE);
+  return 1;
+}
+
+/* An EDIT stops at the first line break when it pastes. */
+static void paste_line(HWND edit) {
+  if (!OpenClipboard(edit)) return;
+  HANDLE data = GetClipboardData(CF_UNICODETEXT);
+  const wchar_t *text = data ? GlobalLock(data) : NULL;
+  wchar_t *line = text ? _wcsdup(text) : NULL;
+  if (text) GlobalUnlock(data);
+  CloseClipboard();
+  if (!line) return;
+  wchar_t *out = line;
+  for (const wchar_t *at = line; *at; ++at) {
+    if (at[0] == L'\r' && at[1] == L'\n') continue;
+    *out++ = *at < L' ' || *at == 0x7F ? L' ' : *at;
+  }
+  *out = 0;
+  SendMessageW(edit, EM_REPLACESEL, TRUE, (LPARAM)line);
+  free(line);
+}
+
+static LRESULT CALLBACK field_proc(HWND edit, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data) {
+  (void)id;
+  (void)data;
+  field_state *s = field_of(edit);
+  switch (message) {
+    case WM_KEYDOWN:
+      if (wparam != VK_RETURN) break;
+      finish_typing(); /* an Enter that only ends a word arrives as VK_PROCESSKEY */
+      if (g_app && node_of(edit)) axp_app_press(g_app, node_of(edit)->token);
+      return 0;
+    case WM_CHAR:
+      /* Enter, Tab and Ctrl+Backspace, which would beep or insert a box. */
+      if (wparam == L'\r' || wparam == L'\n' || wparam == L'\t' || wparam == 0x7F) return 0;
+      break;
+    case WM_PASTE:
+      paste_line(edit);
+      return 0;
+    case WM_IME_COMPOSITION: {
+      const LRESULT result = DefSubclassProc(edit, message, wparam, lparam);
+      HIMC input = ImmGetContext(edit);
+      const LONG size = input ? ImmGetCompositionStringW(input, GCS_COMPSTR, s->word, sizeof s->word - sizeof *s->word) : 0;
+      if (input) ImmReleaseContext(edit, input);
+      s->word[size > 0 ? (size_t)size / sizeof *s->word : 0] = 0;
+      report_field(edit);
+      return result;
+    }
+    case WM_IME_ENDCOMPOSITION: {
+      const LRESULT result = DefSubclassProc(edit, message, wparam, lparam);
+      s->word[0] = 0;
+      report_field(edit);
+      return result;
+    }
+    case WM_PAINT: {
+      const LRESULT result = DefSubclassProc(edit, message, wparam, lparam);
+      if (GetWindowTextLengthW(edit) || s->word[0]) return result;
+      /* EM_SETCUEBANNER needs the version 6 controls. */
+      HDC dc = GetDC(edit);
+      RECT area;
+      SendMessageW(edit, EM_GETRECT, 0, (LPARAM)&area);
+      HGDIOBJ old = SelectObject(dc, g_font);
+      SetBkMode(dc, TRANSPARENT);
+      SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+      HideCaret(edit);
+      DrawTextW(dc, s->label, -1, &area, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+      ShowCaret(edit);
+      SelectObject(dc, old);
+      ReleaseDC(edit, dc);
+      return result;
+    }
+    case WM_NCDESTROY: {
+      SetWindowLongPtrW(edit, GWLP_USERDATA, 0);
+      RemoveWindowSubclass(edit, field_proc, 0);
+      free(s);
+      return DefSubclassProc(edit, message, wparam, lparam);
+    }
+    default: break;
+  }
+  return DefSubclassProc(edit, message, wparam, lparam);
+}
+
+static void discard_parked(void) {
+  HWND edit = g_parked;
+  g_parked = NULL;
+  if (edit) DestroyWindow(edit);
+}
+
+static HWND create_field(uint32_t id, int64_t field) {
+  if (g_parked && field_of(g_parked)->field == field) {
+    HWND edit = g_parked;
+    g_parked = NULL;
+    SetWindowLongPtrW(edit, GWLP_ID, (LONG_PTR)id);
+    return edit;
+  }
+  field_state *s = calloc(1, sizeof *s);
+  if (!s) return NULL;
+  s->field = field;
+  s->revision = -1;
+  HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10,
+                              g_window, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
+  if (!edit || !SetWindowSubclass(edit, field_proc, 0, 0)) {
+    if (edit) DestroyWindow(edit);
+    free(s);
+    return NULL;
+  }
+  SetWindowLongPtrW(edit, GWLP_USERDATA, (LONG_PTR)s);
+  return edit;
+}
+
 static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t parent,
                                  const char *text, const axp_ui_handle_v1 *token) {
   (void)ctx;
@@ -165,6 +451,16 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
   if (is_control(kind)) {
     wchar_t wide[AXP_UI_MAX_TEXT_BYTES + 1u];
     if (!to_wide(text, wide, (int)(AXP_UI_MAX_TEXT_BYTES + 1u))) return AXP_UI_BAD_ARGUMENT;
+    if (kind == AXP_NODE_FIELD) {
+      n->token = *token;
+      n->hwnd = create_field(id, axp_app_field(g_app, *token));
+      if (!n->hwnd) return AXP_UI_UNSUPPORTED;
+      SendMessageW(n->hwnd, WM_SETFONT, (WPARAM)g_font, TRUE);
+      if (!show_field(n->hwnd, text)) return AXP_UI_BAD_ARGUMENT;
+      measure(n, wide);
+      relayout();
+      return AXP_UI_OK;
+    }
     const DWORD style = WS_CHILD | WS_VISIBLE |
                         (kind == AXP_NODE_BUTTON   ? BS_PUSHBUTTON
                          : kind == AXP_NODE_SWITCH ? BS_CHECKBOX
@@ -191,6 +487,8 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
     return show_switch(g_nodes[id].hwnd, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   if (g_nodes[id].kind == AXP_NODE_SLIDER)
     return show_slider(&g_nodes[id], text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
+  if (g_nodes[id].kind == AXP_NODE_FIELD)
+    return show_field(g_nodes[id].hwnd, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   wchar_t wide[AXP_UI_MAX_TEXT_BYTES + 1u];
   if (!to_wide(text, wide, (int)(AXP_UI_MAX_TEXT_BYTES + 1u))) return AXP_UI_BAD_ARGUMENT;
   if (!SetWindowTextW(g_nodes[id].hwnd, wide)) return AXP_UI_UNSUPPORTED;
@@ -201,14 +499,26 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
 
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
   (void)ctx;
-  if (g_nodes[id].hwnd) DestroyWindow(g_nodes[id].hwnd);
+  HWND hwnd = g_nodes[id].hwnd;
+  if (hwnd && g_nodes[id].kind == AXP_NODE_FIELD && (GetFocus() == hwnd || g_focus == hwnd)) g_parked = hwnd;
+  else if (hwnd) DestroyWindow(hwnd);
   memset(&g_nodes[id], 0, sizeof g_nodes[id]);
   relayout();
   return AXP_UI_OK;
 }
 
+static void committed(void *ctx, uint64_t revision) {
+  (void)ctx;
+  (void)revision;
+  discard_parked();
+  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
+    if (g_nodes[id].live && g_nodes[id].kind == AXP_NODE_FIELD && field_of(g_nodes[id].hwnd)->unsent)
+      report_field(g_nodes[id].hwnd);
+}
+
 static void quarantined(void *ctx, axp_ui_result why) {
   (void)ctx;
+  discard_parked();
   wchar_t message[64];
   swprintf(message, 64, L"This app stopped (error %d).", (int)why);
   CreateWindowExW(0, L"STATIC", message, WS_CHILD | WS_VISIBLE, MARGIN, MARGIN, 320, TEXT_HEIGHT, g_window, NULL,
@@ -217,7 +527,14 @@ static void quarantined(void *ctx, axp_ui_result why) {
 
 static int smoke_press(void *ctx, uint32_t id) {
   (void)ctx;
-  if (id > AXP_UI_MAX_NODES || !g_nodes[id].live || !is_pressable(g_nodes[id].kind)) return 0;
+  if (id > AXP_UI_MAX_NODES || !g_nodes[id].live) return 0;
+  if (g_nodes[id].kind == AXP_NODE_FIELD) {
+    const uint32_t before = axp_app_pending_events(g_app);
+    SendMessageW(g_nodes[id].hwnd, WM_KEYDOWN, VK_RETURN, 1);
+    SendMessageW(g_nodes[id].hwnd, WM_CHAR, L'\r', 1);
+    return axp_app_pending_events(g_app) > before;
+  }
+  if (!is_pressable(g_nodes[id].kind)) return 0;
   /* BM_CLICK takes the control's own path to WM_COMMAND. It can be dropped when
    * the parent is inactive, as on a CI desktop, so activate it first. */
   SetActiveWindow(g_window);
@@ -261,6 +578,50 @@ static int smoke_pick(void *ctx, uint32_t id, int64_t value) {
   return axp_app_pending_events(g_app) == before + 1; /* reported exactly once */
 }
 
+/* Goes on typing like a user, without touching the focus or the cursor. Text that isn't
+ * ASCII stays an unfinished word until the next call, as with an input method (CI has
+ * none), so a field that was rebuilt in between must still be composing. */
+static int smoke_type(void *ctx, uint32_t id, const char *text) {
+  (void)ctx;
+  static int64_t typing_in;
+  static int composing;
+  wchar_t wanted[AXP_UI_MAX_FIELD_BYTES + 1u];
+  if (id > AXP_UI_MAX_NODES || !g_nodes[id].live || g_nodes[id].kind != AXP_NODE_FIELD ||
+      !to_wide(text, wanted, (int)(AXP_UI_MAX_FIELD_BYTES + 1u))) return 0;
+  const HWND edit = g_nodes[id].hwnd;
+  field_state *s = field_of(edit);
+  if (typing_in != s->field || (!GetWindowTextLengthW(edit) && !s->word[0])) {
+    SetActiveWindow(g_window);
+    SetFocus(edit);
+    typing_in = s->field;
+    composing = 0;
+  }
+  if (GetFocus() != edit || composing != (s->word[0] != 0)) return 0;
+  end_composing(edit, 1);
+  for (int n = 0; n < 300; ++n) {
+    wchar_t *typed = field_text(edit);
+    const size_t length = typed ? wcslen(typed) : 0;
+    const int prefix = !length || wcsncmp(typed, wanted, length) == 0;
+    free(typed);
+    if (prefix) break;
+    SendMessageW(edit, WM_CHAR, L'\b', 1);
+  }
+  for (const wchar_t *at = wanted + GetWindowTextLengthW(edit); *at; ++at) {
+    if (*at < 128) {
+      SendMessageW(edit, WM_CHAR, *at, 1);
+      continue;
+    }
+    s->word[0] = *at;
+    s->word[1] = 0;
+    report_field(edit);
+  }
+  composing = s->word[0] != 0;
+  wchar_t *typed = field_text(edit);
+  const int same = typed && wcscmp(typed, wanted) == 0;
+  free(typed);
+  return same;
+}
+
 static int smoke_read(void *ctx, uint32_t id, char *out, size_t capacity) {
   (void)ctx;
   if (id > AXP_UI_MAX_NODES || !g_nodes[id].hwnd) return 0;
@@ -275,6 +636,12 @@ static int smoke_read(void *ctx, uint32_t id, char *out, size_t capacity) {
     if (capacity < 2) return 0;
     strcpy(out, SendMessageW(g_nodes[id].hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED ? "1" : "0");
     return 1;
+  }
+  if (g_nodes[id].kind == AXP_NODE_FIELD) {
+    wchar_t *typed = field_text(g_nodes[id].hwnd);
+    const int copied = typed && WideCharToMultiByte(CP_UTF8, 0, typed, -1, out, (int)capacity, NULL, NULL) > 0;
+    free(typed);
+    return copied;
   }
   wchar_t wide[AXP_UI_MAX_TEXT_BYTES + 1u];
   GetWindowTextW(g_nodes[id].hwnd, wide, (int)(AXP_UI_MAX_TEXT_BYTES + 1u));
@@ -305,10 +672,21 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
       if (HIWORD(wparam) == BN_CLICKED && id >= 1 && id <= AXP_UI_MAX_NODES &&
           g_app && g_nodes[id].live && is_pressable(g_nodes[id].kind) &&
           g_nodes[id].hwnd && (HWND)lparam == g_nodes[id].hwnd &&
-          GetParent(g_nodes[id].hwnd) == g_window)
+          GetParent(g_nodes[id].hwnd) == g_window) {
+        finish_typing();
         axp_app_press(g_app, g_nodes[id].token);
+      }
+      if (HIWORD(wparam) == EN_CHANGE && id >= 1 && id <= AXP_UI_MAX_NODES && g_nodes[id].live &&
+          g_nodes[id].kind == AXP_NODE_FIELD && (HWND)lparam == g_nodes[id].hwnd)
+        report_field(g_nodes[id].hwnd);
       return 0;
     }
+    case WM_ACTIVATE:
+      if (LOWORD(wparam) == WA_INACTIVE) g_focus = IsChild(hwnd, GetFocus()) ? GetFocus() : NULL;
+      return DefWindowProcW(hwnd, message, wparam, lparam);
+    case WM_SETFOCUS:
+      if (g_focus && IsChild(hwnd, g_focus)) SetFocus(g_focus);
+      return 0;
     case WM_HSCROLL: {
       /* Letting go of a key sends TB_ENDTRACK and a wheel notch sends only
        * TB_THUMBPOSITION. A drag ends in both: the first puts the slider back, so
@@ -320,13 +698,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         if (!n->live || n->kind != AXP_NODE_SLIDER || n->hwnd != (HWND)lparam) continue;
         const int64_t picked = n->slider.min + (int64_t)SendMessageW(n->hwnd, TBM_GETPOS, 0, 0);
         SendMessageW(n->hwnd, TBM_SETPOS, TRUE, (LPARAM)(n->slider.value - n->slider.min));
-        if (picked != n->slider.value && !g_interrupted) axp_app_press_slider(g_app, n->token, picked);
+        if (picked != n->slider.value && !g_interrupted) {
+          finish_typing();
+          axp_app_press_slider(g_app, n->token, picked);
+        }
         break;
       }
       return 0;
     }
     case WM_TIMER: {
-      static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read, smoke_ready, smoke_pick};
+      static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read, smoke_ready, smoke_pick, smoke_type};
       const axp_smoke_status status = axp_smoke_tick(&g_smoke, g_app, &driver);
       if (status != AXP_SMOKE_RUNNING) {
         KillTimer(hwnd, SMOKE_TIMER);
@@ -369,7 +750,7 @@ int main(void) {
   g_font = CreateFontIndirectW(&metrics.lfMessageFont);
 
   const axp_adapter_v1 adapter = {
-      sizeof adapter, 0, NULL, is_ui, post_drain, create_node, set_text, remove_node, NULL, quarantined,
+      sizeof adapter, 0, NULL, is_ui, post_drain, create_node, set_text, remove_node, committed, quarantined,
   };
   const axp_ui_result created = axp_app_create(axp_guest_linked(), &adapter, &g_app);
   axp_ui_result started = created;

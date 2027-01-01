@@ -35,6 +35,10 @@ jobs:
         run: |
           mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/slider_app/guest.c -o .build/slider.ll
           AXP_APP_NAME=slider AXP_GUEST_LL=$PWD/.build/slider.ll AXP_SMOKE_C=$PWD/tests/slider_app/smoke.c AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/slider.png bash scripts/build-unix.sh
+      - name: Text field on a real NSTextField
+        run: |
+          mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/field_app/guest.c -o .build/field.ll
+          AXP_APP_NAME=field AXP_GUEST_LL=$PWD/.build/field.ll AXP_SMOKE_C=$PWD/tests/field_app/smoke.c AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/field.png bash scripts/build-unix.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
         if: always()
         with:
@@ -70,6 +74,10 @@ jobs:
         run: |
           mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/slider_app/guest.c -o .build/slider.ll
           AXP_APP_NAME=slider AXP_GUEST_LL=$PWD/.build/slider.ll AXP_SMOKE_C=$PWD/tests/slider_app/smoke.c AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
+      - name: Text field on a real GtkEntry
+        run: |
+          mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/field_app/guest.c -o .build/field.ll
+          AXP_APP_NAME=field AXP_GUEST_LL=$PWD/.build/field.ll AXP_SMOKE_C=$PWD/tests/field_app/smoke.c AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
   windows:
     runs-on: windows-2022
     timeout-minutes: 15
@@ -117,3 +125,21 @@ jobs:
           $env:AXP_GUEST_LL = "$PWD/.build/slider.ll"
           $env:AXP_SMOKE_C = "$PWD/tests/slider_app/smoke.c"
           ./scripts/build-windows.ps1
+      - name: Text field on a real Win32 EDIT
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .build | Out-Null
+          clang -std=c11 -O1 -S -emit-llvm tests/field_app/guest.c -o .build/field.ll
+          if ($LASTEXITCODE -ne 0) { throw 'guest compile failed' }
+          $env:AXP_APP_NAME = 'field'; $env:AXP_ACTION = 'smoke'
+          $env:AXP_GUEST_LL = "$PWD/.build/field.ll"
+          $env:AXP_SMOKE_C = "$PWD/tests/field_app/smoke.c"
+          ./scripts/build-windows.ps1
+      - name: Text field edge cases on a real Win32 EDIT
+        shell: pwsh
+        run: |
+          $v = 'vendor/attoxp'
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -fuse-ld=lld "-I$v/atto-xp-abi/include" "-I$v/atto-xp-runtime/include" "$v/atto-xp-abi/native/attoxp_wire.c" "$v/atto-xp-abi/native/attoxp_guest_glue.c" "$v/atto-xp-runtime/native/attoxp_app.c" "$v/atto-xp-runtime/native/attoxp_handle_table.c" "$v/atto-xp-runtime/native/attoxp_smoke.c" tests/field_app/smoke.c tests/field_app/guest.c tests/win32_field_test.c -luser32 -lgdi32 -lcomctl32 -limm32 -lbcrypt -o .build/win32_field_test.exe
+          if ($LASTEXITCODE -ne 0) { throw 'compile failed' }
+          & ./.build/win32_field_test.exe
+          exit $LASTEXITCODE

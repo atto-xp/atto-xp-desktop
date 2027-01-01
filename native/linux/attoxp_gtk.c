@@ -87,37 +87,11 @@ static void replace_field_text(GtkWidget *view, const char *text, int cursor) {
   s->replacing = 0;
 }
 
-/* Pasted line breaks and control characters become spaces, and text that is too long
- * is cut after a whole character. */
-static void tidy_field(GtkWidget *view) {
-  const char *typed = gtk_editable_get_text(GTK_EDITABLE(view));
-  GString *kept = g_string_new(NULL);
-  for (const char *at = typed; *at; at = g_utf8_next_char(at)) {
-    const size_t size = (size_t)(g_utf8_next_char(at) - at);
-    if (axp_wire_valid_line((const uint8_t *)at, size)) g_string_append_len(kept, at, (gssize)size);
-    else g_string_append_c(kept, ' ');
-  }
-  if (kept->len > AXP_UI_MAX_FIELD_BYTES) {
-    const int count = (int)g_utf8_strlen(kept->str, -1);
-    PangoLogAttr *breaks = g_new0(PangoLogAttr, count + 1);
-    pango_get_log_attrs(kept->str, (int)kept->len, -1, pango_language_get_default(), breaks, count + 1);
-    size_t whole = 0;
-    const char *at = kept->str;
-    for (int n = 0; (size_t)(at - kept->str) <= AXP_UI_MAX_FIELD_BYTES; ++n, at = g_utf8_next_char(at))
-      if (breaks[n].is_cursor_position) whole = (size_t)(at - kept->str);
-    g_string_truncate(kept, whole);
-    g_free(breaks);
-  }
-  if (strcmp(kept->str, typed) != 0) replace_field_text(view, kept->str, gtk_editable_get_position(GTK_EDITABLE(view)));
-  g_string_free(kept, TRUE);
-}
-
 /* Sends the whole text. While an input method is composing, text the runtime refuses
  * waits until the word is finished. */
 static void report_field(GtkWidget *view) {
   field_state *s = field_of(view);
   if (!g_app || s->replacing) return;
-  if (!*s->preedit) tidy_field(view);
   char *text = field_text(view);
   s->unsent = axp_app_edit(g_app, s->token, s->revision, text, strlen(text)) == AXP_UI_QUOTA;
   g_free(text);
@@ -178,6 +152,40 @@ static int show_field(GtkWidget *view, const char *text) {
     g_free(contents);
   }
   return 1;
+}
+
+/* Pasted line breaks and control characters become spaces, and text that does not fit
+ * is cut after a whole character. Doing it here keeps undo working. */
+static void on_field_insert(GtkEditable *entry, const char *text, int length, int *position, gpointer data) {
+  const size_t used = strlen(gtk_editable_get_text(entry));
+  const size_t room = used < AXP_UI_MAX_FIELD_BYTES ? AXP_UI_MAX_FIELD_BYTES - used : 0;
+  GString *kept = g_string_new_len(text, length < 0 ? (gssize)strlen(text) : length);
+  for (size_t at = 0; at < kept->len;) {
+    const size_t size = (size_t)(g_utf8_next_char(kept->str + at) - (kept->str + at));
+    if (!axp_wire_valid_line((const uint8_t *)kept->str + at, size)) {
+      g_string_erase(kept, (gssize)at, (gssize)size);
+      g_string_insert_c(kept, (gssize)at, ' ');
+      at += 1;
+    } else {
+      at += size;
+    }
+  }
+  if (kept->len > room) {
+    const int count = (int)g_utf8_strlen(kept->str, -1);
+    PangoLogAttr *breaks = g_new0(PangoLogAttr, count + 1);
+    pango_get_log_attrs(kept->str, (int)kept->len, -1, pango_language_get_default(), breaks, count + 1);
+    size_t whole = 0;
+    const char *at = kept->str;
+    for (int n = 0; (size_t)(at - kept->str) <= room; ++n, at = g_utf8_next_char(at))
+      if (breaks[n].is_cursor_position) whole = (size_t)(at - kept->str);
+    g_string_truncate(kept, whole);
+    g_free(breaks);
+  }
+  g_signal_handlers_block_by_func(entry, (gpointer)on_field_insert, data);
+  if (kept->len) gtk_editable_insert_text(entry, kept->str, (int)kept->len, position);
+  g_signal_handlers_unblock_by_func(entry, (gpointer)on_field_insert, data);
+  g_signal_stop_emission_by_name(entry, "insert-text");
+  g_string_free(kept, TRUE);
 }
 
 static void on_field_changed(GtkEditable *entry, gpointer data) {
@@ -418,8 +426,9 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
         g_object_set_data_full(G_OBJECT(view), "axp-field", s, free_field);
         g_signal_connect(view, "changed", G_CALLBACK(on_field_changed), NULL);
         g_signal_connect(view, "activate", G_CALLBACK(on_field_enter), NULL);
-        g_signal_connect(gtk_editable_get_delegate(GTK_EDITABLE(view)), "preedit-changed",
-                         G_CALLBACK(on_field_preedit), view);
+        GtkEditable *inner = gtk_editable_get_delegate(GTK_EDITABLE(view));
+        g_signal_connect(inner, "preedit-changed", G_CALLBACK(on_field_preedit), view);
+        g_signal_connect(inner, "insert-text", G_CALLBACK(on_field_insert), NULL);
       }
       field_of(view)->token = *token;
       if (!show_field(view, text)) return AXP_UI_BAD_ARGUMENT;
