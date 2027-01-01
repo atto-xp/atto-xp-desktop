@@ -71,32 +71,59 @@ static void clear(void) {
   pump();
 }
 
-static int dark_pixels(void) {
-  RECT area;
-  GetClientRect(field(), &area);
-  HDC dc = GetDC(field());
-  int count = 0;
-  for (int y = 0; y < area.bottom; ++y)
-    for (int x = 4; x < area.right; ++x) /* not the caret */
-      if (GetRValue(GetPixel(dc, x, y)) < 200) ++count;
-  ReleaseDC(field(), dc);
-  return count;
+/* Saves what the window shows, for CI to keep, and counts the field's dark pixels. */
+static int picture(const char *name) {
+  RECT area, inside;
+  pump();
+  RedrawWindow(g_window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+  GetClientRect(g_window, &area);
+  GetClientRect(field(), &inside);
+  MapWindowPoints(field(), g_window, (POINT *)&inside, 2);
+  HDC screen = GetDC(g_window), dc = CreateCompatibleDC(screen);
+  BITMAPINFO info = {.bmiHeader = {sizeof info.bmiHeader, area.right, -area.bottom, 1, 32, BI_RGB, 0, 0, 0, 0, 0}};
+  uint32_t *pixels = NULL;
+  HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
+  HGDIOBJ old = SelectObject(dc, bitmap);
+  BitBlt(dc, 0, 0, area.right, area.bottom, screen, 0, 0, SRCCOPY);
+  GdiFlush();
+  int dark = 0;
+  for (int y = inside.top; y < inside.bottom; ++y)
+    for (int x = inside.left + 4; x < inside.right; ++x) /* not the caret */
+      if ((pixels[y * area.right + x] & 0xFF) < 200) ++dark;
+  const DWORD size = (DWORD)(area.right * area.bottom * 4);
+  const BITMAPFILEHEADER header = {0x4D42, sizeof header + sizeof info.bmiHeader + size, 0, 0, sizeof header + sizeof info.bmiHeader};
+  FILE *file = fopen(name, "wb");
+  if (file) {
+    fwrite(&header, sizeof header, 1, file);
+    fwrite(&info.bmiHeader, sizeof info.bmiHeader, 1, file);
+    fwrite(pixels, 1, size, file);
+    fclose(file);
+  }
+  SelectObject(dc, old);
+  DeleteObject(bitmap);
+  DeleteDC(dc);
+  ReleaseDC(g_window, screen);
+  printf("     %s: %d dark pixels\n", name, dark);
+  return dark;
 }
 
 static void run(HWND window) {
   SetForegroundWindow(window);
   SetFocus(field());
   pump();
-  check("the label shows in an empty field", dark_pixels() > 20);
+  const int label = picture("win32-field-empty.bmp");
+  check("the label shows in an empty field", label > 20);
   type(L"ab");
   shows("typing", "ab");
   type(L"cd");
   shows("typing on after a rebuild", "abcd");
+  picture("win32-field-typed.bmp");
   SendMessageW(field(), WM_CHAR, 0x7F, 1);
   SendMessageW(field(), WM_CHAR, L'\t', 1);
   shows("Ctrl+Backspace and Tab insert nothing", "abcd");
 
   clear();
+  check("the label comes back", picture("win32-field-cleared.bmp") == label);
   type(L"\xD83D");
   pump();
   type(L"\xDE00");

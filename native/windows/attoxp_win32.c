@@ -42,7 +42,7 @@ typedef struct field_state {
   int64_t field; /* names the field, also when its node is rebuilt */
   int64_t revision;
   wchar_t label[AXP_UI_MAX_TEXT_BYTES + 1u], word[AXP_UI_MAX_FIELD_BYTES + 1u];
-  int unsent, replacing;
+  int unsent, replacing, labelled;
 } field_state;
 
 static axp_app *g_app;
@@ -260,6 +260,10 @@ static int tidy_field(HWND edit) {
 static void report_field(HWND edit) {
   field_state *s = field_of(edit);
   const node *n = node_of(edit);
+  /* An EDIT often draws its text without a paint message, but the label needs one. */
+  const int labelled = !GetWindowTextLengthW(edit) && !s->word[0];
+  if (labelled != s->labelled) InvalidateRect(edit, NULL, TRUE);
+  s->labelled = labelled;
   if (!g_app || !n || s->replacing) return;
   s->unsent = 1;
   if (!s->word[0] && !tidy_field(edit)) return;

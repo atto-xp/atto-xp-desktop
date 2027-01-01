@@ -143,3 +143,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'compile failed' }
           & ./.build/win32_field_test.exe
           exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
+        if: always()
+        with:
+          name: windows-screenshots
+          path: '*.bmp'
