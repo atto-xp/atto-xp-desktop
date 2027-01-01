@@ -225,17 +225,21 @@ static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
     const NSRect knob = [slider.cell knobRectFlipped:slider.isFlipped];
     const NSPoint from = [slider convertPoint:NSMakePoint(NSMidX(knob), NSMidY(knob)) toView:nil];
     const NSPoint to = [slider convertPoint:NSMakePoint(0, NSMidY(knob)) toView:nil];
-    /* mouseDown may read the rest of the drag from the queue itself or, as on macOS 26,
-     * return at once. The loop below delivers whatever it left. */
-    [NSApp postEvent:mouse_event(NSEventTypeLeftMouseDragged, NSMakePoint((from.x + to.x) / 2, from.y)) atStart:NO];
+    /* On macOS 15 mouseDown reads the rest of the drag from the queue, and uses only
+     * the first move in it. On macOS 26 it returns at once and the loop delivers the
+     * rest. Count after each event, because fetching the next one can drain the app. */
     [NSApp postEvent:mouse_event(NSEventTypeLeftMouseDragged, to) atStart:NO];
     [NSApp postEvent:mouse_event(NSEventTypeLeftMouseUp, to) atStart:NO];
     [NSApp sendEvent:mouse_event(NSEventTypeLeftMouseDown, from)];
+    uint32_t reported = axp_app_pending_events(g_app) - before;
     NSEvent *next;
-    while ((next = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp untilDate:nil
-                                         inMode:NSEventTrackingRunLoopMode dequeue:YES]))
+    while (reported == 0 &&
+           (next = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp untilDate:nil
+                                         inMode:NSEventTrackingRunLoopMode dequeue:YES])) {
       [NSApp sendEvent:next];
-    return axp_app_pending_events(g_app) == before + 1; /* reported exactly once */
+      reported = axp_app_pending_events(g_app) - before;
+    }
+    return reported == 1;
   }
   slider.doubleValue = (double)(value - slider.guest.min);
   return [slider sendAction:slider.action to:slider.target];
