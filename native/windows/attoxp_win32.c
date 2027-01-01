@@ -213,10 +213,30 @@ static int smoke_press(void *ctx, uint32_t id) {
 static int smoke_pick(void *ctx, uint32_t id, int64_t value) {
   (void)ctx;
   if (id > AXP_UI_MAX_NODES || !g_nodes[id].live || g_nodes[id].kind != AXP_NODE_SLIDER) return 0;
-  /* The message a drag or key press ends in. */
-  SendMessageW(g_nodes[id].hwnd, TBM_SETPOS, TRUE, (LPARAM)(value - g_nodes[id].slider.min));
-  SendMessageW(g_window, WM_HSCROLL, TB_ENDTRACK, (LPARAM)g_nodes[id].hwnd);
-  return 1;
+  const HWND bar = g_nodes[id].hwnd;
+  const uint32_t before = axp_app_pending_events(g_app);
+  /* One step up is a real wheel notch (down moves a trackbar up), one step down is a
+   * real arrow key and the minimum is a real drag to the far left. A drag can't hit
+   * other values exactly, so those send the two messages it ends in. */
+  if (value == g_nodes[id].slider.value + 1) {
+    SendMessageW(bar, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)-WHEEL_DELTA), 0);
+  } else if (value == g_nodes[id].slider.value - 1) {
+    SendMessageW(bar, WM_KEYDOWN, VK_LEFT, 1);
+    SendMessageW(bar, WM_KEYUP, VK_LEFT, 1);
+  } else if (value == g_nodes[id].slider.min) {
+    RECT thumb = {0};
+    SendMessageW(bar, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
+    const int x = (thumb.left + thumb.right) / 2, y = (thumb.top + thumb.bottom) / 2;
+    SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+    SendMessageW(bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x / 2, y));
+    SendMessageW(bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(0, y));
+    SendMessageW(bar, WM_LBUTTONUP, 0, MAKELPARAM(0, y));
+  } else {
+    SendMessageW(bar, TBM_SETPOS, TRUE, (LPARAM)(value - g_nodes[id].slider.min));
+    SendMessageW(g_window, WM_HSCROLL, TB_THUMBPOSITION, (LPARAM)bar);
+    SendMessageW(g_window, WM_HSCROLL, TB_ENDTRACK, (LPARAM)bar);
+  }
+  return axp_app_pending_events(g_app) == before + 1; /* reported exactly once */
 }
 
 static int smoke_read(void *ctx, uint32_t id, char *out, size_t capacity) {
@@ -268,9 +288,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
       return 0;
     }
     case WM_HSCROLL: {
-      /* TB_ENDTRACK comes once, when the user lets go of the mouse or key. As with
-       * WM_COMMAND, the message must name one of our own live sliders. */
-      if (LOWORD(wparam) != TB_ENDTRACK || !lparam || !g_app) return 0;
+      /* Letting go of a key sends TB_ENDTRACK and a wheel notch sends only
+       * TB_THUMBPOSITION. A drag ends in both: the first puts the slider back, so
+       * the second finds nothing to report. As with WM_COMMAND, the message must
+       * name one of our own live sliders. */
+      if ((LOWORD(wparam) != TB_ENDTRACK && LOWORD(wparam) != TB_THUMBPOSITION) || !lparam || !g_app) return 0;
       for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
         node *n = &g_nodes[id];
         if (!n->live || n->kind != AXP_NODE_SLIDER || n->hwnd != (HWND)lparam) continue;
