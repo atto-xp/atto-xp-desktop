@@ -352,7 +352,7 @@ static uint32_t focused_node(void) {
 
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
   (void)ctx;
-  axp_focus_removing(&g_lost, look_of, focused_node());
+  axp_focus_removing(&g_lost, look_of, focused_node(), id);
   if (g_views[id] == focused_field() && g_views[id]) {
     /* Moving it inside the window keeps it focused, also if its parent goes. */
     g_parked = (AXPField *)g_views[id];

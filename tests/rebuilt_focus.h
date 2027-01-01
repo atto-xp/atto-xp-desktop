@@ -57,7 +57,25 @@ static int focus_stays(void) {
   return stays;
 }
 
-static int rebuilt_focus_cases(void) {
+/* The last control goes, and the texts of those that stay change in the same commit.
+ * `focus` is the node that has the focus before. Returns the one that has it after. */
+static uint32_t focus_after_new_texts(uint32_t focus, const char *const before[3], const char *const after[3]) {
+  const axp_ui_handle_v1 none = {0};
+  for (uint32_t n = 0; n < 3; ++n) create_node(NULL, FIRST + n, AXP_NODE_BUTTON, 1, before[n], &none);
+  committed(NULL, 0);
+  if (!focus_on(FIRST + focus)) check("the control takes the focus", 0);
+  remove_node(NULL, FIRST + 2);
+  for (uint32_t n = 0; n < 2; ++n) set_text(NULL, FIRST + n, after[n]);
+  create_node(NULL, FIRST + 2, AXP_NODE_BUTTON, 1, after[2], &none);
+  committed(NULL, 0);
+  pump();
+  const uint32_t now = focused();
+  for (uint32_t n = 3; n-- > 0;) remove_node(NULL, FIRST + n);
+  committed(NULL, 0);
+  return now;
+}
+
+static void rebuilt_focus_cases(void) {
   char text[64] = "?";
   check("typing", smoke_type(NULL, find(AXP_NODE_FIELD), "abcd"));
   pump();
@@ -77,7 +95,8 @@ static int rebuilt_focus_cases(void) {
   check("a slider keeps the focus", focus_after_rebuild(AXP_NODE_SLIDER, "5 0 10", "6 0 10", 2) == 2);
   check("nothing gets the focus if a slider's range is new", focus_after_rebuild(AXP_NODE_SLIDER, "5 0 10", "5 0 20", 2) == 0);
   check("a button that stays keeps the focus", focus_stays());
-
-  printf("REBUILT_FOCUS_TEST %s\n", g_failures ? "FAIL" : "PASS");
-  return g_failures != 0;
+  check("a button that stays keeps the focus if its neighbours get new texts",
+        focus_after_new_texts(1, (const char *const[]){"Delete", "Delete", "Edit"}, (const char *const[]){"Edit", "Delete", "Delete"}) == FIRST + 1);
+  check("a button that stays does not get the focus with the text of one that went",
+        focus_after_new_texts(2, (const char *const[]){"Add", "Edit", "Delete"}, (const char *const[]){"Add", "Delete", "Edit"}) == 0);
 }

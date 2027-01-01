@@ -30,11 +30,14 @@ static void pump(void) {
 
 static gboolean run(gpointer unused) {
   (void)unused;
-  exit(rebuilt_focus_cases());
+  if (!find(AXP_NODE_FIELD)) return G_SOURCE_CONTINUE; /* the app is still starting */
+  rebuilt_focus_cases();
+  printf("REBUILT_FOCUS_TEST %s\n", g_failures ? "FAIL" : "PASS");
+  exit(g_failures != 0);
 }
 
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
-  g_timeout_add(500, run, NULL);
+  g_timeout_add(50, run, NULL);
   return adapter_main(argc, argv);
 }

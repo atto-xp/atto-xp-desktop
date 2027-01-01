@@ -487,7 +487,7 @@ static uint32_t focused_node(void) {
 
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
   (void)ctx;
-  axp_focus_removing(&g_lost, look_of, focused_node());
+  axp_focus_removing(&g_lost, look_of, focused_node(), id);
   GtkWidget *view = g_views[id];
   /* Otherwise GTK moves the focus to some other control. */
   if (view && view == gtk_window_get_focus(g_window)) gtk_window_set_focus(g_window, NULL);

@@ -42,10 +42,13 @@ static void pump(void) {
 
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
-  [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:NO block:^(NSTimer *timer) {
-    (void)timer;
+  [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+    if (!find(AXP_NODE_FIELD)) return; /* the app is still starting */
+    [timer invalidate];
     check("the window is not active", !NSApp.active);
-    exit(rebuilt_focus_cases());
+    rebuilt_focus_cases();
+    printf("REBUILT_FOCUS_TEST %s\n", g_failures ? "FAIL" : "PASS");
+    exit(g_failures != 0);
   }];
   return adapter_main();
 }
