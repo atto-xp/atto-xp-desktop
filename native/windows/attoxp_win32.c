@@ -41,6 +41,7 @@ static DWORD g_ui_thread;
 static HFONT g_font;
 static axp_smoke g_smoke;
 static int g_exit_code;
+static int g_letting_go, g_interrupted; /* see slider_proc */
 
 static int is_pressable(uint32_t kind) { return kind == AXP_NODE_BUTTON || kind == AXP_NODE_SWITCH; }
 /* Kinds with their own window. The rest are containers. */
@@ -136,6 +137,19 @@ static int show_slider(node *n, const char *text) {
   return 1;
 }
 
+/* A trackbar sends the same messages when the user lets go as when something else
+ * takes the mouse in the middle of a drag. Only the first has a button-up around it. */
+static LRESULT CALLBACK slider_proc(HWND bar, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data) {
+  (void)id;
+  (void)data;
+  if (message == WM_LBUTTONUP) g_letting_go = 1;
+  if (message == WM_CAPTURECHANGED) g_interrupted = !g_letting_go;
+  const LRESULT result = DefSubclassProc(bar, message, wparam, lparam);
+  if (message == WM_LBUTTONUP) g_letting_go = 0;
+  if (message == WM_CAPTURECHANGED) g_interrupted = 0;
+  return result;
+}
+
 static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t parent,
                                  const char *text, const axp_ui_handle_v1 *token) {
   (void)ctx;
@@ -161,6 +175,7 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
                               g_window, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
     if (!n->hwnd) return AXP_UI_UNSUPPORTED;
     if (kind == AXP_NODE_SWITCH && !show_switch(n->hwnd, text)) return AXP_UI_BAD_ARGUMENT;
+    if (kind == AXP_NODE_SLIDER && !SetWindowSubclass(n->hwnd, slider_proc, 0, 0)) return AXP_UI_UNSUPPORTED;
     if (kind == AXP_NODE_SLIDER && !show_slider(n, text)) return AXP_UI_BAD_ARGUMENT;
     SendMessageW(n->hwnd, WM_SETFONT, (WPARAM)g_font, TRUE);
     measure(n, wide);
@@ -227,23 +242,13 @@ static int smoke_pick(void *ctx, uint32_t id, int64_t value) {
     RECT thumb = {0};
     SendMessageW(bar, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
     const int x = (thumb.left + thumb.right) / 2, y = (thumb.top + thumb.bottom) / 2;
-    for (int way = 0; way < 4; ++way) {
-      printf("PROBE way=%d start pos=%d\n", way, (int)SendMessageW(bar, TBM_GETPOS, 0, 0));
-      SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
-      SendMessageW(bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x / 2, y));
-      printf("PROBE dragged capture=%d pos=%d\n", GetCapture() == bar, (int)SendMessageW(bar, TBM_GETPOS, 0, 0));
-      if (way == 0) { SetCapture(g_window); ReleaseCapture(); }
-      if (way == 1) SendMessageW(bar, WM_CANCELMODE, 0, 0);
-      if (way == 2) { SendMessageW(bar, WM_KEYDOWN, VK_ESCAPE, 1); SendMessageW(bar, WM_KEYUP, VK_ESCAPE, 1); }
-      if (way == 3) ReleaseCapture();
-      printf("PROBE interrupted pos=%d pending=%u before=%u capture=%d\n", (int)SendMessageW(bar, TBM_GETPOS, 0, 0), (unsigned)axp_app_pending_events(g_app), (unsigned)before, GetCapture() == bar);
-      SendMessageW(bar, WM_MOUSEMOVE, 0, MAKELPARAM(x / 3, y));
-      printf("PROBE hover pos=%d\n", (int)SendMessageW(bar, TBM_GETPOS, 0, 0));
-      SendMessageW(bar, WM_LBUTTONUP, 0, MAKELPARAM(x / 3, y));
-      printf("PROBE up pos=%d pending=%u\n", (int)SendMessageW(bar, TBM_GETPOS, 0, 0), (unsigned)axp_app_pending_events(g_app));
-      SendMessageW(bar, TBM_SETPOS, TRUE, (LPARAM)(g_nodes[id].slider.value - g_nodes[id].slider.min));
-    }
-    fflush(stdout);
+    /* First a drag that loses the mouse: the slider goes back and nothing is reported. */
+    const LRESULT shown = SendMessageW(bar, TBM_GETPOS, 0, 0);
+    SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+    SendMessageW(bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x / 2, y));
+    SetCapture(g_window);
+    ReleaseCapture();
+    if (SendMessageW(bar, TBM_GETPOS, 0, 0) != shown || axp_app_pending_events(g_app) != before) return 0;
     SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
     SendMessageW(bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x / 2, y));
     SendMessageW(bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(0, y));
@@ -305,11 +310,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
       return 0;
     }
     case WM_HSCROLL: {
-      printf("PROBE hscroll code=%u pos=%u\n", (unsigned)LOWORD(wparam), (unsigned)HIWORD(wparam));
       /* Letting go of a key sends TB_ENDTRACK and a wheel notch sends only
        * TB_THUMBPOSITION. A drag ends in both: the first puts the slider back, so
-       * the second finds nothing to report. As with WM_COMMAND, the message must
-       * name one of our own live sliders. */
+       * the second finds nothing to report. An interrupted drag only puts it back.
+       * As with WM_COMMAND, the message must name one of our own live sliders. */
       if ((LOWORD(wparam) != TB_ENDTRACK && LOWORD(wparam) != TB_THUMBPOSITION) || !lparam || !g_app) return 0;
       for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
         node *n = &g_nodes[id];
