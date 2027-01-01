@@ -125,7 +125,7 @@ jobs:
         shell: pwsh
         run: |
           $v = 'vendor/attoxp'
-          clang -std=c11 -O1 -g -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -fuse-ld=lld "-I$v/atto-xp-abi/include" "-I$v/atto-xp-runtime/include" "$v/atto-xp-abi/native/attoxp_wire.c" "$v/atto-xp-abi/native/attoxp_guest_glue.c" "$v/atto-xp-runtime/native/attoxp_app.c" "$v/atto-xp-runtime/native/attoxp_handle_table.c" "$v/atto-xp-runtime/native/attoxp_smoke.c" tests/field_app/smoke.c tests/field_app/guest.c tests/win32_field_test.c -luser32 -lgdi32 -lcomctl32 -limm32 -lbcrypt -o .build/win32_field_test.exe
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -fuse-ld=lld "-I$v/atto-xp-abi/include" "-I$v/atto-xp-runtime/include" "$v/atto-xp-abi/native/attoxp_wire.c" "$v/atto-xp-abi/native/attoxp_guest_glue.c" "$v/atto-xp-runtime/native/attoxp_app.c" "$v/atto-xp-runtime/native/attoxp_handle_table.c" "$v/atto-xp-runtime/native/attoxp_smoke.c" tests/field_app/smoke.c tests/field_app/guest.c tests/win32_field_test.c -luser32 -lgdi32 -lcomctl32 -limm32 -lole32 -loleaut32 -lbcrypt -o .build/win32_field_test.exe
           if ($LASTEXITCODE -ne 0) { throw 'compile failed' }
           & ./.build/win32_field_test.exe
           exit $LASTEXITCODE
