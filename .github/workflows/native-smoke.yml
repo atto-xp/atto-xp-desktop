@@ -25,6 +25,8 @@ jobs:
         run: AXP_APP_NAME=counter AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/counter.png bash scripts/build-unix.sh
       - name: Navigation on real AppKit widgets
         run: AXP_APP_NAME=navigation AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/navigation.png bash scripts/build-unix.sh
+      - name: Volume, a slider written in Atto, on real AppKit widgets
+        run: AXP_APP_NAME=volume AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/volume.png bash scripts/build-unix.sh
       - name: Switch on a real NSSwitch
         run: |
           mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/switch_app/guest.c -o .build/switch.ll
@@ -58,6 +60,8 @@ jobs:
         run: AXP_APP_NAME=counter AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
       - name: Navigation on real GTK4 widgets
         run: AXP_APP_NAME=navigation AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
+      - name: Volume, a slider written in Atto, on real GTK4 widgets
+        run: AXP_APP_NAME=volume AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
       - name: Switch on a real GtkSwitch
         run: |
           mkdir -p .build && clang -std=c11 -O1 -S -emit-llvm tests/switch_app/guest.c -o .build/switch.ll
@@ -87,6 +91,11 @@ jobs:
         shell: pwsh
         run: |
           $env:AXP_APP_NAME = 'navigation'; $env:AXP_ACTION = 'smoke'
+          ./scripts/build-windows.ps1
+      - name: Volume, a slider written in Atto, on real Win32 controls
+        shell: pwsh
+        run: |
+          $env:AXP_APP_NAME = 'volume'; $env:AXP_ACTION = 'smoke'
           ./scripts/build-windows.ps1
       - name: Switch on a real Win32 check box
         shell: pwsh
