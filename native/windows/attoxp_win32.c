@@ -437,10 +437,17 @@ static LRESULT CALLBACK field_proc(HWND edit, UINT message, WPARAM wparam, LPARA
   return DefSubclassProc(edit, message, wparam, lparam);
 }
 
+/* If the control has the focus, Windows moves the focus to the window, which would give it to
+ * g_focus. That may be a control the user has left since. */
+static void destroy_control(HWND hwnd) {
+  if (g_focus == hwnd || GetFocus() == hwnd) g_focus = NULL;
+  DestroyWindow(hwnd);
+}
+
 static void discard_parked(void) {
   HWND edit = g_parked;
   g_parked = NULL;
-  if (edit) DestroyWindow(edit);
+  if (edit) destroy_control(edit);
 }
 
 static HWND create_field(uint32_t id, int64_t field) {
@@ -558,10 +565,7 @@ static axp_ui_result remove_node(void *ctx, uint32_t id) {
   removing(id);
   HWND hwnd = g_nodes[id].hwnd;
   if (hwnd && g_nodes[id].kind == AXP_NODE_FIELD && (GetFocus() == hwnd || g_focus == hwnd)) g_parked = hwnd;
-  else if (hwnd) {
-    if (g_focus == hwnd) g_focus = NULL;
-    DestroyWindow(hwnd);
-  }
+  else if (hwnd) destroy_control(hwnd);
   memset(&g_nodes[id], 0, sizeof g_nodes[id]);
   relayout();
   return AXP_UI_OK;
@@ -784,12 +788,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     case WM_ACTIVATE:
       if (LOWORD(wparam) == WA_INACTIVE) g_focus = IsChild(hwnd, GetFocus()) ? GetFocus() : NULL;
       return DefWindowProcW(hwnd, message, wparam, lparam);
-    case WM_SETFOCUS: {
-      const HWND back = g_focus;
-      g_focus = NULL; /* it is out of date once the user moves on */
-      if (back && IsChild(hwnd, back)) SetFocus(back);
+    case WM_SETFOCUS:
+      if (g_focus && IsChild(hwnd, g_focus)) SetFocus(g_focus);
       return 0;
-    }
     case WM_HSCROLL: {
       /* Letting go of a key sends TB_ENDTRACK and a wheel notch sends only
        * TB_THUMBPOSITION. A drag ends in both: the first puts the slider back, so

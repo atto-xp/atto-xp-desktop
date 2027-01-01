@@ -108,6 +108,21 @@ static int in_order(void) {
   return child == NULL;
 }
 
+/* The window remembers the button, the user moves on to a new control, and that one goes. */
+static uint32_t focused_after_it_goes(uint32_t kind, const char *text) {
+  const axp_ui_handle_v1 none = {0};
+  SetFocus(button());
+  SendMessageW(g_window, WM_ACTIVATE, WA_INACTIVE, 0);
+  check("the button is remembered", g_focus && g_focus == button());
+  check("a new control", create_node(NULL, FIRST, kind, 1, text, &none) == AXP_UI_OK);
+  committed(NULL, 0);
+  check("the user moves on", focus_on(FIRST));
+  remove_node(NULL, FIRST);
+  committed(NULL, 0);
+  pump();
+  return focused();
+}
+
 /* Asks UI Automation, as Narrator does, from another thread. */
 static const GUID UIA = {0xff48dba4, 0x60ef, 0x4201, {0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e}};
 static const GUID UIA_IID = {0x30cbe57d, 0xd9d0, 0x452a, {0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee}};
@@ -269,14 +284,8 @@ static void run(HWND window) {
   SendMessageW(window, WM_ACTIVATE, WA_ACTIVE, 0);
   SetFocus(window);
   check("the new button gets the focus with the window", GetFocus() == button());
-  const axp_ui_handle_v1 none = {0};
-  create_node(NULL, FIRST, AXP_NODE_BUTTON, 1, "Go", &none);
-  committed(NULL, 0);
-  check("the user moves on", focus_on(FIRST));
-  remove_node(NULL, FIRST);
-  committed(NULL, 0);
-  pump();
-  check("the old button does not get the focus when that control goes", !focused());
+  check("the focus does not go back when a button goes", !focused_after_it_goes(AXP_NODE_BUTTON, "Go"));
+  check("the focus does not go back when a field goes", !focused_after_it_goes(AXP_NODE_FIELD, "Name\n0\n"));
   SetFocus(field());
   clear();
 
