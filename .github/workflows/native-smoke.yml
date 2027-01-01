@@ -70,6 +70,24 @@ jobs:
         run: AXP_APP_NAME=field AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
       - name: Greeting, a text field written in Atto, on real GTK4 widgets
         run: AXP_APP_NAME=greeting AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
+  linux-keyboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source head
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Install GTK4, a virtual display and the Mozc input method
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libgtk-4-dev
+          xvfb xauth dbus ibus ibus-gtk4 ibus-mozc xdotool
+      - name: Type Japanese, press a button in the middle of a word and type on
+        run: bash tests/real_keyboard/run-linux.sh
   windows:
     runs-on: windows-2022
     timeout-minutes: 15
