@@ -227,6 +227,23 @@ static int smoke_pick(void *ctx, uint32_t id, int64_t value) {
     RECT thumb = {0};
     SendMessageW(bar, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
     const int x = (thumb.left + thumb.right) / 2, y = (thumb.top + thumb.bottom) / 2;
+    for (int way = 0; way < 4; ++way) {
+      printf("PROBE way=%d start pos=%d\n", way, (int)SendMessageW(bar, TBM_GETPOS, 0, 0));
+      SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+      SendMessageW(bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x / 2, y));
+      printf("PROBE dragged capture=%d pos=%d\n", GetCapture() == bar, (int)SendMessageW(bar, TBM_GETPOS, 0, 0));
+      if (way == 0) { SetCapture(g_window); ReleaseCapture(); }
+      if (way == 1) SendMessageW(bar, WM_CANCELMODE, 0, 0);
+      if (way == 2) { SendMessageW(bar, WM_KEYDOWN, VK_ESCAPE, 1); SendMessageW(bar, WM_KEYUP, VK_ESCAPE, 1); }
+      if (way == 3) ReleaseCapture();
+      printf("PROBE interrupted pos=%d pending=%u before=%u capture=%d\n", (int)SendMessageW(bar, TBM_GETPOS, 0, 0), (unsigned)axp_app_pending_events(g_app), (unsigned)before, GetCapture() == bar);
+      SendMessageW(bar, WM_MOUSEMOVE, 0, MAKELPARAM(x / 3, y));
+      printf("PROBE hover pos=%d\n", (int)SendMessageW(bar, TBM_GETPOS, 0, 0));
+      SendMessageW(bar, WM_LBUTTONUP, 0, MAKELPARAM(x / 3, y));
+      printf("PROBE up pos=%d pending=%u\n", (int)SendMessageW(bar, TBM_GETPOS, 0, 0), (unsigned)axp_app_pending_events(g_app));
+      SendMessageW(bar, TBM_SETPOS, TRUE, (LPARAM)(g_nodes[id].slider.value - g_nodes[id].slider.min));
+    }
+    fflush(stdout);
     SendMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
     SendMessageW(bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x / 2, y));
     SendMessageW(bar, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(0, y));
@@ -288,6 +305,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
       return 0;
     }
     case WM_HSCROLL: {
+      printf("PROBE hscroll code=%u pos=%u\n", (unsigned)LOWORD(wparam), (unsigned)HIWORD(wparam));
       /* Letting go of a key sends TB_ENDTRACK and a wheel notch sends only
        * TB_THUMBPOSITION. A drag ends in both: the first puts the slider back, so
        * the second finds nothing to report. As with WM_COMMAND, the message must
