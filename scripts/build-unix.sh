@@ -64,7 +64,7 @@ else
   read -r -a gtk_libs <<< "$(pkg-config --libs gtk4)"
   "$cc" -std=gnu11 -O2 -g -Wall -Wextra "${gtk_flags[@]}" \
     "-I$vendor/atto-xp-abi/include" "-I$vendor/atto-xp-runtime/include" \
-    "$root/native/linux/attoxp_gtk.c" "${objects[@]}" "${gtk_libs[@]}" -pthread -o "$binary"
+    "${AXP_ADAPTER:-$root/native/linux/attoxp_gtk.c}" "${objects[@]}" "${gtk_libs[@]}" -pthread -o "$binary"
 fi
 
 # Detect guest IR replacement between source admission and platform linking.
