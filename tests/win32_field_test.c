@@ -3,6 +3,9 @@
 #define UNICODE
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <objbase.h>
+#include <oleauto.h>
+#include <uiautomation.h>
 /* The adapter's message loop runs the checks the first time it asks for a message. */
 static BOOL run_then_get_message(MSG *msg, HWND window, UINT first, UINT last);
 #define GetMessageW run_then_get_message
@@ -22,10 +25,7 @@ static HWND field(void) { return g_nodes[field_id()].hwnd; }
 
 static void pump(void) {
   MSG msg;
-  while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
-    TranslateMessage(&msg);
-    DispatchMessageW(&msg);
-  }
+  while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) dispatch(&msg);
 }
 
 static void check(const char *what, int ok) {
@@ -71,6 +71,70 @@ static void clear(void) {
   pump();
 }
 
+static HWND button(void) {
+  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
+    if (g_nodes[id].live && g_nodes[id].kind == AXP_NODE_BUTTON) return g_nodes[id].hwnd;
+  return NULL;
+}
+
+/* A Tab key on its way to the control with the focus, or to the window if none has it. */
+static void press_tab(int shift) {
+  BYTE before[256], keys[256];
+  GetKeyboardState(before);
+  memcpy(keys, before, sizeof keys);
+  keys[VK_SHIFT] = shift ? 0x80 : 0;
+  keys[VK_CONTROL] = 0;
+  SetKeyboardState(keys);
+  PostMessageW(GetFocus() ? GetFocus() : g_window, WM_KEYDOWN, VK_TAB, 1);
+  pump();
+  SetKeyboardState(before);
+}
+
+/* The window's children are in the order of the nodes. */
+static int in_order(void) {
+  HWND child = GetWindow(g_window, GW_CHILD);
+  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
+    if (!g_nodes[id].live || !g_nodes[id].hwnd) continue;
+    if (child != g_nodes[id].hwnd) return 0;
+    child = GetWindow(child, GW_HWNDNEXT);
+  }
+  return child == NULL;
+}
+
+/* Asks UI Automation, as Narrator does, from another thread. */
+static const GUID UIA = {0xff48dba4, 0x60ef, 0x4201, {0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e}};
+static const GUID UIA_IID = {0x30cbe57d, 0xd9d0, 0x452a, {0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee}};
+static wchar_t g_name[128];
+
+static DWORD WINAPI ask_name(void *hwnd) {
+  IUIAutomation *automation = NULL;
+  IUIAutomationElement *element = NULL;
+  BSTR name = NULL;
+  CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  HRESULT result = CoCreateInstance(&UIA, NULL, CLSCTX_INPROC_SERVER, &UIA_IID, (void **)&automation);
+  if (SUCCEEDED(result)) result = automation->lpVtbl->ElementFromHandle(automation, (UIA_HWND)hwnd, &element);
+  if (SUCCEEDED(result) && element) result = element->lpVtbl->get_CurrentName(element, &name);
+  if (SUCCEEDED(result)) _snwprintf(g_name, 127, L"%ls", name ? name : L"");
+  else _snwprintf(g_name, 127, L"<error %08lx>", (unsigned long)result);
+  SysFreeString(name);
+  if (element) element->lpVtbl->Release(element);
+  if (automation) automation->lpVtbl->Release(automation);
+  CoUninitialize();
+  return 0;
+}
+
+static void named(const char *what, HWND hwnd, const wchar_t *name) {
+  wcscpy(g_name, L"<no answer>");
+  HANDLE asking = CreateThread(NULL, 0, ask_name, hwnd, 0, NULL);
+  const ULONGLONG start = GetTickCount64();
+  while (asking && GetTickCount64() - start < 20000 &&
+         MsgWaitForMultipleObjects(1, &asking, FALSE, 1000, QS_ALLINPUT) != WAIT_OBJECT_0) pump();
+  const int ok = asking && WaitForSingleObject(asking, 0) == WAIT_OBJECT_0 && wcscmp(g_name, name) == 0;
+  check(what, ok);
+  if (!ok) printf("     name=%ls\n", g_name);
+  if (asking) CloseHandle(asking);
+}
+
 /* Saves what the window shows, for CI to keep, and counts the field's dark pixels. */
 static int picture(const char *name) {
   RECT area, inside;
@@ -113,10 +177,32 @@ static void run(HWND window) {
   pump();
   const int label = picture("win32-field-empty.bmp");
   check("the label shows in an empty field", label > 20);
+  named("the label is the field's name", field(), L"Your name");
   type(L"ab");
   shows("typing", "ab");
+  check("the controls are in order", in_order());
   type(L"cd");
   shows("typing on after a rebuild", "abcd");
+  check("the controls are in order after a rebuild", in_order());
+  named("the name stays when the field has text", field(), L"Your name");
+  named("a button's name is its text", button(), L"Send");
+
+  press_tab(0);
+  check("Tab goes to the button", GetFocus() == button());
+  press_tab(0);
+  check("Tab goes around to the field", GetFocus() == field());
+  DWORD from = 1, to = 0;
+  SendMessageW(field(), EM_GETSEL, (WPARAM)&from, (LPARAM)&to);
+  check("Tab selects the field's text", from == 0 && to == 4);
+  press_tab(1);
+  check("Shift+Tab goes back to the button", GetFocus() == button());
+  press_tab(1);
+  check("Shift+Tab goes back to the field", GetFocus() == field());
+  SetFocus(window);
+  press_tab(0);
+  check("Tab starts at the first control", GetFocus() == field());
+  SendMessageW(field(), EM_SETSEL, 4, 4);
+  shows("Tab leaves the text alone", "abcd");
   picture("win32-field-typed.bmp");
   SendMessageW(field(), WM_CHAR, 0x7F, 1);
   SendMessageW(field(), WM_CHAR, L'\t', 1);

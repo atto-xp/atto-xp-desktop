@@ -7,6 +7,8 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <imm.h>
+#include <objbase.h>
+#include <oleacc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -172,6 +174,24 @@ static LRESULT CALLBACK slider_proc(HWND bar, UINT message, WPARAM wparam, LPARA
   return result;
 }
 
+/* Written out because SDKs differ in which library has them. */
+static const GUID ACC_PROP_SERVICES = {0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0x00, 0xb4, 0xa5, 0xe7}};
+static const GUID ACC_PROP_SERVICES_IID = {0x6e26e776, 0x04f0, 0x495d, {0x80, 0xe4, 0x33, 0x30, 0x35, 0x2e, 0x31, 0x69}};
+static const GUID ACC_NAME = {0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
+
+/* Gives a control the name a screen reader says, or takes it away if `name` is NULL. The
+ * control works without one, so failures are ignored. */
+static void set_accessible_name(HWND hwnd, const wchar_t *name) {
+  static IAccPropServices *services;
+  if (!services && FAILED(CoCreateInstance(&ACC_PROP_SERVICES, NULL, CLSCTX_INPROC_SERVER, &ACC_PROP_SERVICES_IID,
+                                           (void **)&services))) {
+    services = NULL;
+    return;
+  }
+  if (name) services->lpVtbl->SetHwndPropStr(services, hwnd, (DWORD)OBJID_CLIENT, CHILDID_SELF, ACC_NAME, name);
+  else services->lpVtbl->ClearHwndProps(services, hwnd, (DWORD)OBJID_CLIENT, CHILDID_SELF, &ACC_NAME, 1);
+}
+
 static field_state *field_of(HWND edit) { return (field_state *)GetWindowLongPtrW(edit, GWLP_USERDATA); }
 
 static node *node_of(HWND hwnd) {
@@ -319,6 +339,7 @@ static int show_field(HWND edit, const char *text) {
   const int label = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)guest.label, (int)guest.label_len,
                                         s->label, (int)AXP_UI_MAX_TEXT_BYTES);
   s->label[label] = 0;
+  set_accessible_name(edit, s->label); /* the label is only drawn, and only while empty */
   if (guest.revision != s->revision) {
     wchar_t contents[AXP_UI_MAX_FIELD_BYTES + 1u];
     const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)guest.contents,
@@ -401,6 +422,9 @@ static LRESULT CALLBACK field_proc(HWND edit, UINT message, WPARAM wparam, LPARA
       ReleaseDC(edit, dc);
       return result;
     }
+    case WM_DESTROY:
+      set_accessible_name(edit, NULL);
+      break;
     case WM_NCDESTROY: {
       SetWindowLongPtrW(edit, GWLP_USERDATA, 0);
       RemoveWindowSubclass(edit, field_proc, 0);
@@ -430,7 +454,7 @@ static HWND create_field(uint32_t id, int64_t field) {
   s->field = field;
   s->revision = -1;
   /* An EDIT sets its margins for the size it has when it gets its font. */
-  HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0,
+  HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0,
                               FIELD_WIDTH, FIELD_HEIGHT, g_window, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
   if (!edit || !SetWindowSubclass(edit, field_proc, 0, 0)) {
     if (edit) DestroyWindow(edit);
@@ -466,7 +490,7 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
       relayout();
       return AXP_UI_OK;
     }
-    const DWORD style = WS_CHILD | WS_VISIBLE |
+    const DWORD style = WS_CHILD | WS_VISIBLE | (kind == AXP_NODE_TEXT ? 0 : WS_TABSTOP) |
                         (kind == AXP_NODE_BUTTON   ? BS_PUSHBUTTON
                          : kind == AXP_NODE_SWITCH ? BS_CHECKBOX
                          : kind == AXP_NODE_SLIDER ? TBS_HORZ | TBS_NOTICKS
@@ -512,10 +536,44 @@ static axp_ui_result remove_node(void *ctx, uint32_t id) {
   return AXP_UI_OK;
 }
 
+/* The order of the window's children is the order for the Tab key and screen readers. A
+ * field that was kept while its neighbours were created again is out of place. */
+static void order_controls(void) {
+  HWND before = NULL;
+  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
+    const HWND hwnd = g_nodes[id].hwnd;
+    if (!g_nodes[id].live || !hwnd) continue;
+    if (GetWindow(hwnd, GW_HWNDPREV) != before)
+      SetWindowPos(hwnd, before ? before : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    before = hwnd;
+  }
+}
+
+/* Moves the focus for Tab and Shift+Tab. IsDialogMessage would also take the field's
+ * Enter key. While an input method uses Tab, it arrives as VK_PROCESSKEY. */
+static int handle_tab(const MSG *msg) {
+  if (msg->message != WM_KEYDOWN || msg->wParam != VK_TAB || GetKeyState(VK_CONTROL) < 0) return 0;
+  if (msg->hwnd != g_window && !IsChild(g_window, msg->hwnd)) return 0;
+  const HWND focus = GetFocus();
+  const HWND next = GetNextDlgTabItem(g_window, focus && IsChild(g_window, focus) ? focus : NULL, GetKeyState(VK_SHIFT) < 0);
+  if (!next) return 1;
+  SendMessageW(g_window, WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS), 0); /* shows where the focus is */
+  SetFocus(next);
+  if (next != focus && (SendMessageW(next, WM_GETDLGCODE, 0, 0) & DLGC_HASSETSEL)) SendMessageW(next, EM_SETSEL, 0, -1);
+  return 1;
+}
+
+static void dispatch(const MSG *msg) {
+  if (handle_tab(msg)) return;
+  TranslateMessage(msg);
+  DispatchMessageW(msg);
+}
+
 static void committed(void *ctx, uint64_t revision) {
   (void)ctx;
   (void)revision;
   discard_parked();
+  order_controls();
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
     if (g_nodes[id].live && g_nodes[id].kind == AXP_NODE_FIELD && field_of(g_nodes[id].hwnd)->unsent)
       report_field(g_nodes[id].hwnd);
@@ -738,6 +796,7 @@ int main(void) {
   SetProcessDPIAware();
   const INITCOMMONCONTROLSEX controls = {sizeof controls, ICC_BAR_CLASSES};
   InitCommonControlsEx(&controls);
+  CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); /* for set_accessible_name */
   HINSTANCE instance = GetModuleHandleW(NULL);
   WNDCLASSW cls = {0};
   cls.lpfnWndProc = window_proc;
@@ -813,10 +872,7 @@ int main(void) {
     SetTimer(g_window, SMOKE_TIMER, 20, NULL);
   }
   MSG msg;
-  while (GetMessageW(&msg, NULL, 0, 0) > 0) {
-    TranslateMessage(&msg);
-    DispatchMessageW(&msg);
-  }
+  while (GetMessageW(&msg, NULL, 0, 0) > 0) dispatch(&msg);
   if (g_app) {
     axp_app *retiring = g_app;
     g_app = NULL;
