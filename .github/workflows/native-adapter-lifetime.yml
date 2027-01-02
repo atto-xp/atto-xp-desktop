@@ -28,10 +28,10 @@ jobs:
         run: |
           set -euo pipefail
           rustc --edition=2021 -D warnings --test tests/native_adapter_lifetime_source_test.rs -o .adapter_source_tests && ./.adapter_source_tests --test-threads=1 --nocapture 2>&1 | tee .adapter-guards.log
-          grep -Fx 'ATTOXP_WIN32_COMMAND_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
-          grep -Fx 'ATTOXP_WIN32_UNKNOWN_KIND_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
-          grep -Fx 'ATTOXP_APPKIT_ASYNC_POINTER_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
-          grep -Fx 'ATTOXP_GTK_IDLE_POINTER_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
+          grep -F 'ATTOXP_WIN32_COMMAND_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
+          grep -F 'ATTOXP_WIN32_UNKNOWN_KIND_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
+          grep -F 'ATTOXP_APPKIT_ASYNC_POINTER_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
+          grep -F 'ATTOXP_GTK_IDLE_POINTER_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
       - name: Verify clean immutable source and nonpromotion
         shell: bash
         run: |
