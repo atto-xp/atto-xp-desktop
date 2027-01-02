@@ -59,7 +59,7 @@ if [ "$platform" = macos ]; then
   binary="$bundle/Contents/MacOS/$app"
   clang -fobjc-arc -O2 -g -Wall -Wextra -Werror ${adapter_flags[@]+"${adapter_flags[@]}"} \
     "-I$vendor/atto-xp-abi/include" "-I$vendor/atto-xp-runtime/include" \
-    "$root/native/macos/attoxp_appkit.m" "${objects[@]}" -framework Cocoa -o "$binary"
+    "${AXP_ADAPTER:-$root/native/macos/attoxp_appkit.m}" "${objects[@]}" -framework Cocoa -o "$binary"
   cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

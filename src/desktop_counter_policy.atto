@@ -11,6 +11,13 @@ define module desktop_counter_policy as
   pub fnc self_check(): bool {
     return valid_delta(40,2,true,true,true) &&
       !valid_delta(999999,2,true,true,true) &&
-      !valid_delta(40,2,false,true,true);
+      !valid_delta(40,2,false,true,true) &&
+      !valid_delta(40,2,true,false,true) &&
+      !valid_delta(40,2,true,true,false) &&
+      !valid_delta(-1000001,1,true,true,true) &&
+      !valid_delta(1000001,-1,true,true,true) &&
+      !valid_delta(1000000,-1000001,true,true,true) &&
+      !valid_delta(-1000000,1000001,true,true,true) &&
+      !valid_delta(-999999,-2,true,true,true);
   }
 end

@@ -5,6 +5,7 @@
 #include "attoxp_smoke.h"
 #include "attoxp_wire_v1.h"
 #include "../shared/attoxp_drain_epoch.h"
+#include "../shared/attoxp_lost_focus.h"
 #ifdef AXP_APP_PROCESS
 #include "attoxp_atto_app.h"
 #include "attoxp_screen_smoke.h"
@@ -33,6 +34,7 @@ static axp_drain_epoch g_epoch = AXP_DRAIN_EPOCH_INIT;
    * view is used again: a new one would lose the focus, the cursor and any word the input
    * method has not finished. */
   AXPField *parked;
+  axp_lost_focus lost;
 }
 @end
 @implementation AXPWindow
@@ -357,8 +359,30 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   return AXP_UI_OK;
 }
 
+static int look_of(void *ctx, uint32_t id, axp_look *look) {
+  NSView *view = window_of(ctx)->views[id];
+  if ([view isKindOfClass:[AXPButton class]]) {
+    look->kind = AXP_NODE_BUTTON;
+    strlcpy(look->text, ((AXPButton *)view).title.UTF8String, sizeof look->text);
+  } else if ([view isKindOfClass:[AXPSwitch class]]) {
+    look->kind = AXP_NODE_SWITCH;
+  } else if ([view isKindOfClass:[AXPSlider class]]) {
+    look->kind = AXP_NODE_SLIDER;
+    look->min = ((AXPSlider *)view).guest.min;
+    look->max = ((AXPSlider *)view).guest.max;
+  }
+  return look->kind != 0;
+}
+
+static uint32_t focused_node(AXPWindow *window) {
+  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
+    if (window->views[id] && window->views[id] == window.firstResponder) return id;
+  return 0;
+}
+
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
   AXPWindow *window = window_of(ctx);
+  axp_focus_removing(&window->lost, look_of, ctx, focused_node(window), id);
   NSView *view = window->views[id];
   if (view && view == focused_field(window)) {
     /* Moving it inside the window keeps it focused, also if its parent goes. */
@@ -375,6 +399,8 @@ static void committed(void *ctx, uint64_t revision) {
   AXPWindow *window = window_of(ctx);
   (void)revision;
   discard_parked(window);
+  const uint32_t again = axp_focus_committed(&window->lost, look_of, ctx);
+  if (again) [window makeFirstResponder:window->views[again]];
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
     if ([window->views[id] isKindOfClass:[AXPField class]]) [(AXPField *)window->views[id] reportAgain];
 }

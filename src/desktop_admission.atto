@@ -12,8 +12,7 @@ define module desktop_admission as
                              bool generation_current, int queue_depth,
                              int queue_limit): bool {
     return window_alive && subscribed && generation_current &&
-      queue_limit > 0 && queue_depth >= 0 &&
-      queue_depth < queue_limit;
+      queue_depth >= 0 && queue_depth < queue_limit;
   }
 
   pub fnc self_check(): bool {
@@ -22,6 +21,12 @@ define module desktop_admission as
       !can_mutate(true,true,false,true,true) &&
       can_dispatch_event(true,true,true,1,2) &&
       !can_dispatch_event(true,true,true,2,2) &&
-      !can_dispatch_event(false,true,true,0,2);
+      !can_dispatch_event(false,true,true,0,2) &&
+      !can_mutate(true,false,true,true,true) &&
+      !can_mutate(true,true,true,false,true) &&
+      !can_mutate(true,true,true,true,false) &&
+      !can_dispatch_event(true,false,true,0,2) &&
+      !can_dispatch_event(true,true,false,0,2) &&
+      !can_dispatch_event(true,true,true,-1,2);
   }
 end

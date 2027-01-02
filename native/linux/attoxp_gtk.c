@@ -11,6 +11,7 @@
 #include "attoxp_smoke.h"
 #include "attoxp_wire_v1.h"
 #include "../shared/attoxp_drain_epoch.h"
+#include "../shared/attoxp_lost_focus.h"
 #ifdef AXP_APP_PROCESS
 #include <glib-unix.h>
 #include "attoxp_atto_app.h"
@@ -30,6 +31,7 @@ typedef struct screen {
    * this widget is used again: a new one would lose the focus, the cursor and any word
    * the input method has not finished. */
   GtkWidget *parked;
+  axp_lost_focus lost;
   char *name;
 } screen;
 static axp_app *g_app;
@@ -494,9 +496,33 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   return AXP_UI_OK;
 }
 
+static int look_of(void *ctx, uint32_t id, axp_look *look) {
+  const screen *on = ctx;
+  GtkWidget *view = on->views[id];
+  const uint32_t kind = on->kinds[id];
+  if (!view || (kind != AXP_NODE_BUTTON && kind != AXP_NODE_SWITCH && kind != AXP_NODE_SLIDER)) return 0;
+  look->kind = kind;
+  if (look->kind == AXP_NODE_BUTTON) g_strlcpy(look->text, gtk_button_get_label(GTK_BUTTON(view)), sizeof look->text);
+  if (look->kind == AXP_NODE_SLIDER) {
+    look->min = slider_of(view)->guest.min;
+    look->max = slider_of(view)->guest.max;
+  }
+  return 1;
+}
+
+static uint32_t focused_node(const screen *on) {
+  GtkWidget *focus = gtk_window_get_focus(on->window);
+  for (uint32_t id = 1; focus && id <= AXP_UI_MAX_NODES; ++id)
+    if (on->views[id] == focus) return id;
+  return 0;
+}
+
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
   screen *on = ctx;
+  axp_focus_removing(&on->lost, look_of, on, focused_node(on), id);
   GtkWidget *view = on->views[id];
+  /* Otherwise GTK moves the focus to some other control. */
+  if (view && view == gtk_window_get_focus(on->window)) gtk_window_set_focus(on->window, NULL);
   on->views[id] = NULL;
   on->kinds[id] = 0;
   if (field_of(view) && has_focus(view)) on->parked = view;
@@ -509,6 +535,8 @@ static void committed(void *ctx, uint64_t revision) {
   screen *on = ctx;
   (void)revision;
   discard_parked(on);
+  const uint32_t again = axp_focus_committed(&on->lost, look_of, on);
+  if (again) gtk_widget_grab_focus(on->views[again]);
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
     if (field_of(on->views[id]) && field_of(on->views[id])->unsent) report_field(on->views[id]);
 }

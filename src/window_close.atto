@@ -12,6 +12,10 @@ define module window_close as
     return may_close(true,true,true,true,true,0,0) &&
       !may_close(true,true,false,true,true,0,0) &&
       !may_close(true,false,true,true,true,0,0) &&
-      !may_close(false,true,true,true,true,0,0);
+      !may_close(false,true,true,true,true,0,0) &&
+      !may_close(true,true,true,false,true,0,0) &&
+      !may_close(true,true,true,true,false,0,0) &&
+      !may_close(true,true,true,true,true,-1,-1) &&
+      !may_close(true,true,true,true,true,0,1);
   }
 end

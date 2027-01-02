@@ -49,6 +49,8 @@ jobs:
         run: |
           bash scripts/build-atto-app.sh vendor/attoxp/atto-xp-examples/guest/todo.ll .build/atto-source.llvm .build/todo-process
           AXP_SCREENSHOT=$PWD AXP_APP_NAME=todo AXP_ACTION=smoke bash scripts/build-unix.sh
+      - name: Focus on controls that are created again, on real AppKit widgets
+        run: AXP_APP_NAME=field AXP_ACTION=run AXP_OUT=$PWD/.build/focus AXP_ADAPTER=$PWD/tests/appkit_focus_test.m bash scripts/build-unix.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
         if: always()
         with:
@@ -98,6 +100,8 @@ jobs:
         run: |
           bash scripts/build-atto-app.sh vendor/attoxp/atto-xp-examples/guest/todo.ll .build/atto-source.llvm .build/todo-process
           AXP_APP_NAME=todo AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
+      - name: Focus on controls that are created again, on real GTK4 widgets
+        run: AXP_APP_NAME=field AXP_ACTION=run AXP_OUT=$PWD/.build/focus AXP_ADAPTER=$PWD/tests/gtk_focus_test.c xvfb-run -a bash scripts/build-unix.sh
   linux-keyboard:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

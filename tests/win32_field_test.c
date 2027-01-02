@@ -13,24 +13,19 @@ static BOOL run_then_get_message(MSG *msg, HWND window, UINT first, UINT last);
 #include "../native/windows/attoxp_win32.c"
 #undef main
 #undef GetMessageW
+#include "rebuilt_focus.h"
 
-static int g_failures;
-
-static uint32_t field_id(void) {
+static uint32_t find(uint32_t kind) {
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
-    if (g_nodes[id].live && g_nodes[id].kind == AXP_NODE_FIELD) return id;
+    if (g_nodes[id].live && g_nodes[id].kind == kind) return id;
   return 0;
 }
+static uint32_t field_id(void) { return find(AXP_NODE_FIELD); }
 static HWND field(void) { return g_nodes[field_id()].hwnd; }
 
 static void pump(void) {
   MSG msg;
   while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) dispatch(&msg);
-}
-
-static void check(const char *what, int ok) {
-  printf("%s %s\n", ok ? "ok  " : "FAIL", what);
-  if (!ok) ++g_failures;
 }
 
 /* The field shows `text`, still has the focus, and the guest counted the same bytes. */
@@ -71,10 +66,23 @@ static void clear(void) {
   pump();
 }
 
-static HWND button(void) {
-  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
-    if (g_nodes[id].live && g_nodes[id].kind == AXP_NODE_BUTTON) return g_nodes[id].hwnd;
-  return NULL;
+static HWND button(void) { return g_nodes[find(AXP_NODE_BUTTON)].hwnd; }
+
+static const void *control(uint32_t id) { return g_nodes[id].hwnd; }
+static void *adapter_ctx(void) { return NULL; }
+static uint32_t focused(void) {
+  for (uint32_t id = 1; GetFocus() && id <= AXP_UI_MAX_NODES; ++id)
+    if (g_nodes[id].live && g_nodes[id].hwnd == GetFocus()) return id;
+  return 0;
+}
+static int focus_on(uint32_t id) {
+  SetFocus(g_nodes[id].hwnd);
+  return focused() == id;
+}
+static void press_focused(void) {
+  const HWND focus = GetFocus();
+  SendMessageW(focus, WM_KEYDOWN, VK_SPACE, 1);
+  SendMessageW(focus, WM_KEYUP, VK_SPACE, (LPARAM)0xC0000001);
 }
 
 /* A Tab key on its way to the control with the focus, or to the window if none has it. */
@@ -101,24 +109,19 @@ static int in_order(void) {
   return child == NULL;
 }
 
-/* Two buttons that look the same, rebuilt as `after` of them behind a new text. Returns
- * which one has the focus, from 1, if the second had it before. */
-static int focus_after_rebuild(int after) {
+/* The window remembers the button, the user moves on to a new control, and that one goes. */
+static uint32_t focused_after_it_goes(uint32_t kind, const char *text) {
   const axp_ui_handle_v1 none = {0};
-  const uint32_t first = AXP_UI_MAX_NODES - 4;
-  for (uint32_t n = 0; n < 2; ++n) create_node(NULL, first + n, AXP_NODE_BUTTON, 1, "Delete", &none);
+  SetFocus(button());
+  SendMessageW(g_window, WM_ACTIVATE, WA_INACTIVE, 0);
+  check("the button is remembered", g_focus && g_focus == button());
+  check("a new control", create_node(NULL, FIRST, kind, 1, text, &none) == AXP_UI_OK);
   committed(NULL, 0);
-  SetFocus(g_nodes[first + 1].hwnd);
-  for (uint32_t n = 2; n-- > 0;) remove_node(NULL, first + n);
-  create_node(NULL, first, AXP_NODE_TEXT, 1, "new", NULL);
-  for (int n = 1; n <= after; ++n) create_node(NULL, first + (uint32_t)n, AXP_NODE_BUTTON, 1, "Delete", &none);
+  check("the user moves on", focus_on(FIRST));
+  remove_node(NULL, FIRST);
   committed(NULL, 0);
-  int focused = 0;
-  for (int n = 1; n <= after; ++n)
-    if (GetFocus() == g_nodes[first + (uint32_t)n].hwnd) focused = n;
-  for (int n = after; n >= 0; --n) remove_node(NULL, first + (uint32_t)n);
-  committed(NULL, 0);
-  return focused;
+  pump();
+  return focused();
 }
 
 /* Asks UI Automation, as Narrator does, from another thread. */
@@ -271,27 +274,19 @@ static void run(HWND window) {
   SetFocus(field());
   shows("a press takes the unfinished word along and clears", "");
 
-  type(L"abcd");
-  pump();
+  rebuilt_focus_cases();
   SetFocus(button());
-  HWND old = button();
-  SendMessageW(old, WM_KEYDOWN, VK_SPACE, 1);
-  SendMessageW(old, WM_KEYUP, VK_SPACE, (LPARAM)0xC0000001);
-  pump();
-  check("Space presses the button, which is created again", button() != old && !GetWindowTextLengthW(field()));
-  check("the new button has the focus", GetFocus() == button());
   SendMessageW(window, WM_ACTIVATE, WA_INACTIVE, 0);
   SetFocus(NULL);
-  old = button();
+  const HWND old = button();
   type(L"abcd");
   pump();
   check("a rebuild in the background takes no focus", button() != old && GetFocus() == NULL);
   SendMessageW(window, WM_ACTIVATE, WA_ACTIVE, 0);
   SetFocus(window);
   check("the new button gets the focus with the window", GetFocus() == button());
-  check("the second of two equal buttons keeps the focus", focus_after_rebuild(2) == 2);
-  check("no equal button gets the focus if one is gone", focus_after_rebuild(1) == 0);
-  check("no equal button gets the focus if one is new", focus_after_rebuild(3) == 0);
+  check("the focus does not go back when a button goes", !focused_after_it_goes(AXP_NODE_BUTTON, "Go"));
+  check("the focus does not go back when a field goes", !focused_after_it_goes(AXP_NODE_FIELD, "Name\n0\n"));
   SetFocus(field());
   clear();
 
