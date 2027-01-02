@@ -410,15 +410,11 @@ static void quarantined(void *ctx, axp_ui_result why) {
   AXPWindow *window = window_of(ctx);
   discard_parked(window);
   NSTextField *label = [NSTextField labelWithString:[NSString stringWithFormat:@"This app stopped (error %d).", why]];
-  /* At the bottom of the window, over the view that stays there. The scroll view counts from
-   * the top. */
-  NSView *around = window.contentView;
-  [label sizeToFit];
-  [label setFrameOrigin:NSMakePoint(24, NSHeight(around.bounds) - NSHeight(label.frame) - 24)];
-  label.autoresizingMask = NSViewMinYMargin;
+  /* At the bottom of the window, over the view that stays there. */
+  label.frame = NSMakeRect(24, 24, 320, 24);
   label.drawsBackground = YES;
   label.backgroundColor = NSColor.windowBackgroundColor;
-  [around addSubview:label];
+  [window.contentView addSubview:label];
 }
 
 static AXPWindow *make_window(NSString *title) {
@@ -438,7 +434,11 @@ static AXPWindow *make_window(NSString *title) {
   NSView *content = [[AXPContent alloc] init];
   content.translatesAutoresizingMaskIntoConstraints = NO;
   scroll.documentView = content;
-  window.contentView = scroll;
+  /* Beside the scroll view there is room for a message: a scroll view counts from the top, and
+   * doesn't move what else is in it when the window changes its size. */
+  scroll.frame = window.contentView.bounds;
+  scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [window.contentView addSubview:scroll];
   window->content = content;
   /* As big as the window, or bigger if the view needs it. */
   NSLayoutConstraint *width = [content.widthAnchor constraintEqualToAnchor:scroll.contentView.widthAnchor];
