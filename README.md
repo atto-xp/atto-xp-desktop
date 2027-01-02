@@ -18,7 +18,11 @@ AXP_APP_NAME=todo AXP_ACTION=run bash scripts/build-unix.sh
 ```
 
 With `AXP_ACTION=smoke` a script types and clicks in the real widgets. `AXP_SCREENSHOT`
-then names a folder for a picture of each step (macOS).
+then names a folder for a picture of each step (macOS). `tests/todo_process.sh` starts the
+app several times and checks that it keeps its list.
+
+Each app has one folder for its data: `~/Library/Application Support/<bundle id>` on macOS
+and `~/.local/share/org.attoxp.<app>` on Linux. `AXP_DATA` names another one.
 
 ## Scope
 
