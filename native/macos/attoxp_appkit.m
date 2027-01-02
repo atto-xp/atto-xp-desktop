@@ -35,6 +35,7 @@ static axp_drain_epoch g_epoch = AXP_DRAIN_EPOCH_INIT;
    * method has not finished. */
   AXPField *parked;
   axp_lost_focus lost;
+  NSTextView *editor; /* of its own, so that typing in one window leaves the others alone */
 }
 @end
 @implementation AXPWindow
@@ -714,11 +715,13 @@ static BOOL start_process(void) {
   axp_smoke _smoke;
   axp_smoke_driver _driver;
   NSTimer *_timer;
-  AXPEditor *_editor;
 }
 
+/* A control that a new view has taken away is in no window. If its action still comes, it
+ * does nothing. */
 - (void)pressed:(AXPButton *)sender {
   AXPWindow *window = window_around(sender);
+  if (!window) return;
   [focused_field(window) finish];
   axp_app_press(window->app, sender.pressToken);
 }
@@ -726,6 +729,7 @@ static BOOL start_process(void) {
 - (void)toggled:(AXPSwitch *)sender {
   sender.state = sender.guestState;
   AXPWindow *window = window_around(sender);
+  if (!window) return;
   [focused_field(window) finish];
   axp_app_press(window->app, sender.pressToken);
 }
@@ -734,20 +738,20 @@ static BOOL start_process(void) {
   const axp_wire_slider guest = sender.guest;
   const int64_t picked = guest.min + llround(sender.doubleValue);
   sender.doubleValue = (double)(guest.value - guest.min);
-  if (picked == guest.value) return;
   AXPWindow *window = window_around(sender);
+  if (picked == guest.value || !window) return;
   [focused_field(window) finish];
   axp_app_press_slider(window->app, sender.pressToken, picked);
 }
 
-- (id)windowWillReturnFieldEditor:(NSWindow *)window toObject:(id)client {
-  (void)window;
+- (id)windowWillReturnFieldEditor:(NSWindow *)sender toObject:(id)client {
   if (![client isKindOfClass:[AXPField class]]) return nil;
-  if (!_editor) {
-    _editor = [[AXPEditor alloc] init];
-    _editor.fieldEditor = YES;
+  AXPWindow *window = (AXPWindow *)sender;
+  if (!window->editor) {
+    window->editor = [[AXPEditor alloc] init];
+    window->editor.fieldEditor = YES;
   }
-  return _editor;
+  return window->editor;
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {

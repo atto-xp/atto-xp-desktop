@@ -14,6 +14,7 @@
 #include "../native/macos/attoxp_appkit.m"
 #undef main
 #include "rebuilt_focus.h"
+#include "two_windows.h"
 
 static uint32_t find(uint32_t kind) {
   Class class = kind == AXP_NODE_FIELD ? [AXPField class] : [AXPButton class];
@@ -42,13 +43,54 @@ static void pump(void) {
   for (int n = 0; n < 10; ++n) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 
+static void *new_window(axp_adapter_v1 *adapter) {
+  static NSMutableArray<AXPWindow *> *open;
+  if (!open) open = [NSMutableArray array];
+  AXPWindow *window = make_window(@"Side");
+  [open addObject:window];
+  [window makeKeyAndOrderFront:nil];
+  *adapter = adapter_for(window);
+  return (__bridge void *)window;
+}
+static void window_gets(void *window, axp_app *app) { window_of(window)->app = app; }
+static uint32_t focused_in(void *on) {
+  AXPWindow *window = window_of(on);
+  AXPField *field = focused_field(window);
+  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
+    if (window->views[id] && (window->views[id] == field || window->views[id] == window.firstResponder)) return id;
+  return 0;
+}
+static int focus_in(void *on, uint32_t id) {
+  return [window_of(on) makeFirstResponder:window_of(on)->views[id]] && focused_in(on) == id;
+}
+
+/* The action of a control that a new view has taken away. AppKit drops it if it comes from
+ * the mouse. */
+static void action_after_removal(void) {
+  const axp_ui_handle_v1 none = {0};
+  const char *const texts[] = {"Go", "0", "5 0 10"};
+  const uint32_t kinds[] = {AXP_NODE_BUTTON, AXP_NODE_SWITCH, AXP_NODE_SLIDER};
+  for (int n = 0; n < 3; ++n) {
+    create_node(adapter_ctx(), FIRST, kinds[n], 1, texts[n], &none);
+    committed(adapter_ctx(), 0);
+    NSControl *pressed = (NSControl *)g_window->views[FIRST];
+    remove_node(adapter_ctx(), FIRST);
+    committed(adapter_ctx(), 0);
+    if (n == 2) pressed.doubleValue = 7;
+    [pressed sendAction:pressed.action to:pressed.target];
+    check("the action of a control that went does nothing", pressed.window == nil);
+  }
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
-    if (!find(AXP_NODE_FIELD)) return; /* the app is still starting */
+    if (!g_window || !find(AXP_NODE_FIELD)) return; /* the app is still starting */
     [timer invalidate];
     check("the window is not active", !NSApp.active);
     rebuilt_focus_cases();
+    two_windows_cases();
+    action_after_removal();
     printf("REBUILT_FOCUS_TEST %s\n", g_failures ? "FAIL" : "PASS");
     exit(g_failures != 0);
   }];

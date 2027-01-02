@@ -3,6 +3,7 @@
 #include "../native/linux/attoxp_gtk.c"
 #undef main
 #include "rebuilt_focus.h"
+#include "two_windows.h"
 
 static uint32_t find(uint32_t kind) {
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
@@ -30,10 +31,29 @@ static void pump(void) {
     if (!g_main_context_iteration(NULL, FALSE)) g_usleep(1000);
 }
 
+static void *new_window(axp_adapter_v1 *adapter) {
+  screen *on = g_new0(screen, 1);
+  *adapter = make_window(GTK_APPLICATION(g_application_get_default()), on, "Side");
+  gtk_window_present(on->window);
+  return on;
+}
+static void window_gets(void *window, axp_app *app) { ((screen *)window)->app = app; }
+static uint32_t focused_in(void *window) {
+  const screen *on = window;
+  GtkWidget *focus = gtk_window_get_focus(on->window);
+  for (uint32_t id = 1; focus && id <= AXP_UI_MAX_NODES; ++id)
+    if (on->views[id] && (focus == on->views[id] || gtk_widget_is_ancestor(focus, on->views[id]))) return id;
+  return 0;
+}
+static int focus_in(void *window, uint32_t id) {
+  return gtk_widget_grab_focus(((const screen *)window)->views[id]) && focused_in(window) == id;
+}
+
 static gboolean run(gpointer unused) {
   (void)unused;
   if (!find(AXP_NODE_FIELD)) return G_SOURCE_CONTINUE; /* the app is still starting */
   rebuilt_focus_cases();
+  two_windows_cases();
   printf("REBUILT_FOCUS_TEST %s\n", g_failures ? "FAIL" : "PASS");
   exit(g_failures != 0);
 }
