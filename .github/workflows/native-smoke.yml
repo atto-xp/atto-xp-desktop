@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
         with:
           repository: atto-lang/atto-source.llvm
-          ref: 07bd66cee53d59a260560f20442d3862e97494ff
+          ref: 8024b537b719f7950ee2488f327d27695574a006
           path: .build/atto-source.llvm
           persist-credentials: false
       - name: To-do, an Atto process with two screens and a saved list, on real AppKit widgets
@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
         with:
           repository: atto-lang/atto-source.llvm
-          ref: 07bd66cee53d59a260560f20442d3862e97494ff
+          ref: 8024b537b719f7950ee2488f327d27695574a006
           path: .build/atto-source.llvm
           persist-credentials: false
       - name: To-do, an Atto process with two screens and a saved list, on real GTK4 widgets
