@@ -12,6 +12,7 @@ test:
 llvm-bridge:
 	mkdir -p .build
 	clang -Wno-override-module -x ir tests/desktop_llvm_guest.ll -x c native/desktop_preflight.c native/desktop_counter.c native/desktop_llvm_entry.c -pthread -o .build/desktop_llvm_guest
-	@python3 -c 'import subprocess; r=subprocess.run([".build/desktop_llvm_guest"],check=False); assert r.returncode==42, r.returncode; print("ATTOXP_DESKTOP_LLVM_LINKED_GUEST=42")'
+	@.build/desktop_llvm_guest; code=$$?; test $$code = 42 || { echo "exit code $$code, not 42" >&2; exit 1; }
+	@echo 'ATTOXP_DESKTOP_LLVM_LINKED_GUEST=42'
 clean:
 	rm -rf .build
