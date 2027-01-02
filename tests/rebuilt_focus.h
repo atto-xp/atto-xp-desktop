@@ -8,6 +8,7 @@ static uint32_t focused(void);        /* 0 if no node has the focus */
 static void press_focused(void);      /* as the keyboard does */
 static void pump(void);               /* handles all events that wait */
 static const void *control(uint32_t id);
+static void *adapter_ctx(void);       /* what the adapter's calls get */
 
 static int g_failures;
 
@@ -23,19 +24,19 @@ enum { FIRST = AXP_UI_MAX_NODES - 4 };
  * focus, from 1; 0 if nothing has it; -1 if something else has it. */
 static int focus_after_rebuild(uint32_t kind, const char *text, const char *new_text, int after) {
   const axp_ui_handle_v1 none = {0};
-  create_node(NULL, FIRST, kind, 1, text, &none);
-  create_node(NULL, FIRST + 1, kind, 1, text, &none);
-  committed(NULL, 0);
+  create_node(adapter_ctx(), FIRST, kind, 1, text, &none);
+  create_node(adapter_ctx(), FIRST + 1, kind, 1, text, &none);
+  committed(adapter_ctx(), 0);
   if (!focus_on(FIRST + 1)) check("the second control takes the focus", 0);
-  remove_node(NULL, FIRST + 1);
-  remove_node(NULL, FIRST);
-  create_node(NULL, FIRST, AXP_NODE_TEXT, 1, "new", NULL);
-  for (int n = 1; n <= after; ++n) create_node(NULL, FIRST + (uint32_t)n, kind, 1, new_text, &none);
-  committed(NULL, 0);
+  remove_node(adapter_ctx(), FIRST + 1);
+  remove_node(adapter_ctx(), FIRST);
+  create_node(adapter_ctx(), FIRST, AXP_NODE_TEXT, 1, "new", NULL);
+  for (int n = 1; n <= after; ++n) create_node(adapter_ctx(), FIRST + (uint32_t)n, kind, 1, new_text, &none);
+  committed(adapter_ctx(), 0);
   pump();
   const uint32_t now = focused();
-  for (int n = after; n >= 0; --n) remove_node(NULL, FIRST + (uint32_t)n);
-  committed(NULL, 0);
+  for (int n = after; n >= 0; --n) remove_node(adapter_ctx(), FIRST + (uint32_t)n);
+  committed(adapter_ctx(), 0);
   return now > FIRST ? (int)(now - FIRST) : now ? -1 : 0;
 }
 
@@ -45,31 +46,31 @@ static int focus_after_rebuild(uint32_t kind, const char *text, const char *new_
 static uint32_t focus_moves(uint32_t focus, uint32_t stay, const char *const before[4], const char *const after[4]) {
   const axp_ui_handle_v1 none = {0};
   for (uint32_t n = 0; n < 4; ++n)
-    create_node(NULL, FIRST + n, *before[n] == '#' ? AXP_NODE_TEXT : AXP_NODE_BUTTON, 1, before[n], &none);
-  committed(NULL, 0);
+    create_node(adapter_ctx(), FIRST + n, *before[n] == '#' ? AXP_NODE_TEXT : AXP_NODE_BUTTON, 1, before[n], &none);
+  committed(adapter_ctx(), 0);
   if (!focus_on(FIRST + focus - 1)) check("the control takes the focus", 0);
-  for (uint32_t n = 4; n-- > stay;) remove_node(NULL, FIRST + n);
-  for (uint32_t n = 0; n < stay; ++n) set_text(NULL, FIRST + n, after[n]);
+  for (uint32_t n = 4; n-- > stay;) remove_node(adapter_ctx(), FIRST + n);
+  for (uint32_t n = 0; n < stay; ++n) set_text(adapter_ctx(), FIRST + n, after[n]);
   for (uint32_t n = stay; n < 4; ++n)
-    create_node(NULL, FIRST + n, *after[n] == '#' ? AXP_NODE_TEXT : AXP_NODE_BUTTON, 1, after[n], &none);
-  committed(NULL, 0);
+    create_node(adapter_ctx(), FIRST + n, *after[n] == '#' ? AXP_NODE_TEXT : AXP_NODE_BUTTON, 1, after[n], &none);
+  committed(adapter_ctx(), 0);
   pump();
   const uint32_t now = focused();
-  for (uint32_t n = 4; n-- > 0;) remove_node(NULL, FIRST + n);
-  committed(NULL, 0);
+  for (uint32_t n = 4; n-- > 0;) remove_node(adapter_ctx(), FIRST + n);
+  committed(adapter_ctx(), 0);
   return now ? now - FIRST + 1 : 0;
 }
 #define TEXTS(...) ((const char *const[4]){__VA_ARGS__})
 
 static void rebuilt_focus_cases(void) {
   char text[64] = "?";
-  check("typing", smoke_type(NULL, find(AXP_NODE_FIELD), "abcd"));
+  check("typing", smoke_type(adapter_ctx(), find(AXP_NODE_FIELD), "abcd"));
   pump();
   const void *old = control(find(AXP_NODE_BUTTON));
   check("the button takes the focus", focus_on(find(AXP_NODE_BUTTON)));
   press_focused();
   pump();
-  smoke_read(NULL, find(AXP_NODE_FIELD), text, sizeof text);
+  smoke_read(adapter_ctx(), find(AXP_NODE_FIELD), text, sizeof text);
   check("the keyboard presses the button, which is created again", control(find(AXP_NODE_BUTTON)) != old && !*text);
   check("the new button has the focus", focused() && focused() == find(AXP_NODE_BUTTON));
 

@@ -16,8 +16,9 @@ typedef struct axp_look {
   char text[AXP_UI_MAX_TEXT_BYTES + 1u]; /* of a button, otherwise empty */
 } axp_look;
 
-/* Fills in a zeroed look. Returns 0 if the node isn't a button, switch or slider. */
-typedef int (*axp_look_of)(uint32_t id, axp_look *look);
+/* Fills in a zeroed look. Returns 0 if the node isn't a button, switch or slider. `ctx` is
+ * the adapter's own, for adapters with more than one window. */
+typedef int (*axp_look_of)(void *ctx, uint32_t id, axp_look *look);
 
 typedef struct axp_lost_focus {
   uint32_t from;         /* the lowest node that went in this commit, or 0 */
@@ -26,30 +27,30 @@ typedef struct axp_lost_focus {
   axp_look look;
 } axp_lost_focus;
 
-static inline int axp_looks_lost(const axp_lost_focus *lost, axp_look_of look_of, uint32_t id) {
+static inline int axp_looks_lost(const axp_lost_focus *lost, axp_look_of look_of, void *ctx, uint32_t id) {
   axp_look look = {0};
-  return look_of(id, &look) && look.kind == lost->look.kind && look.min == lost->look.min &&
+  return look_of(ctx, id, &look) && look.kind == lost->look.kind && look.min == lost->look.min &&
          look.max == lost->look.max && strcmp(look.text, lost->look.text) == 0;
 }
 
 /* Before node `id` goes. `focused` is the node with the focus, or 0. */
-static inline void axp_focus_removing(axp_lost_focus *lost, axp_look_of look_of, uint32_t focused, uint32_t id) {
+static inline void axp_focus_removing(axp_lost_focus *lost, axp_look_of look_of, void *ctx, uint32_t focused, uint32_t id) {
   if (!lost->from) {
     lost->from = id;
-    if (focused && look_of(focused, &lost->look)) lost->id = focused;
+    if (focused && look_of(ctx, focused, &lost->look)) lost->id = focused;
   }
   if (id < lost->from) lost->from = id;
-  if (!lost->id || !axp_looks_lost(lost, look_of, id)) return;
+  if (!lost->id || !axp_looks_lost(lost, look_of, ctx, id)) return;
   ++lost->count;
   if (id < lost->id) ++lost->index;
 }
 
 /* At the end of a commit. Returns the node that gets the focus, or 0 to leave it. */
-static inline uint32_t axp_focus_committed(axp_lost_focus *lost, axp_look_of look_of) {
+static inline uint32_t axp_focus_committed(axp_lost_focus *lost, axp_look_of look_of, void *ctx) {
   uint32_t found = 0, count = 0;
   const int gone = lost->id && lost->id >= lost->from;
   for (uint32_t n = lost->from; gone && n <= AXP_UI_MAX_NODES; ++n)
-    if (axp_looks_lost(lost, look_of, n) && count++ == lost->index) found = n;
+    if (axp_looks_lost(lost, look_of, ctx, n) && count++ == lost->index) found = n;
   if (count != lost->count) found = 0;
   memset(lost, 0, sizeof *lost);
   return found;

@@ -6,11 +6,45 @@
 #include "attoxp_wire_v1.h"
 #include "../shared/attoxp_drain_epoch.h"
 #include "../shared/attoxp_lost_focus.h"
+#ifdef AXP_APP_PROCESS
+#include "attoxp_atto_app.h"
+#include "attoxp_screen_smoke.h"
+#endif
 
+/* An app with a guest has one window. An app that is an Atto process (AXP_APP_PROCESS) has
+ * one for each screen it opens, and g_app and g_window are not used then. */
 static axp_app *g_app;
 static axp_drain_epoch g_epoch = AXP_DRAIN_EPOCH_INIT;
-static NSView *g_views[AXP_UI_MAX_NODES + 1u];
-static NSWindow *g_window;
+
+/* Counts from the top, so a short view isn't at the bottom of the window. */
+@interface AXPContent : NSView
+@end
+@implementation AXPContent
+- (BOOL)isFlipped { return YES; }
+@end
+
+@class AXPField;
+@interface AXPWindow : NSWindow {
+ @public
+  axp_app *app; /* NULL once the app is closed */
+  NSString *name; /* of the screen */
+  NSView *content; /* inside a scroll view, because a view can be longer than the window */
+  NSView *views[AXP_UI_MAX_NODES + 1u];
+  /* A removed field that the user is typing in. If the same commit creates it again, this
+   * view is used again: a new one would lose the focus, the cursor and any word the input
+   * method has not finished. */
+  AXPField *parked;
+  axp_lost_focus lost;
+  NSTextView *editor; /* of its own, so that typing in one window leaves the others alone */
+}
+@end
+@implementation AXPWindow
+@end
+static AXPWindow *g_window;
+
+/* The adapter's ctx. */
+static AXPWindow *window_of(void *ctx) { return (__bridge AXPWindow *)ctx; }
+static AXPWindow *window_around(NSView *view) { return (AXPWindow *)view.window; }
 
 @interface AXPButton : NSButton
 @property(nonatomic) axp_ui_handle_v1 pressToken;
@@ -120,10 +154,11 @@ static NSWindow *g_window;
 /* Sends the whole text. While an input method is composing, text the runtime refuses
  * waits until the word is finished. */
 - (void)report {
-  if (!g_app) return;
+  AXPWindow *window = window_around(self);
+  if (!window || !window->app) return;
   if (!self.editor.hasMarkedText) [self tidy];
   const char *bytes = self.text.UTF8String;
-  _unsent = axp_app_edit(g_app, self.pressToken, _revision, bytes, strlen(bytes)) == AXP_UI_QUOTA;
+  _unsent = axp_app_edit(window->app, self.pressToken, _revision, bytes, strlen(bytes)) == AXP_UI_QUOTA;
 }
 - (void)reportAgain {
   if (_unsent) [self report];
@@ -168,7 +203,8 @@ static NSWindow *g_window;
   if (command != @selector(insertNewline:)) return NO;
   const BOOL composing = editor.hasMarkedText; /* then this Enter only ends the word */
   [self finish];
-  if (!composing && g_app) axp_app_press(g_app, self.pressToken);
+  AXPWindow *window = window_around(self);
+  if (!composing && window && window->app) axp_app_press(window->app, self.pressToken);
   return YES;
 }
 @end
@@ -183,20 +219,16 @@ static NSWindow *g_window;
 }
 @end
 
-/* A removed field that the user is typing in. If the same commit creates it again,
- * this view is used again: a new one would lose the focus, the cursor and any word
- * the input method has not finished. */
-static AXPField *g_parked;
-
-static AXPField *focused_field(void) {
+static AXPField *focused_field(AXPWindow *window) {
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
-    if ([g_views[id] isKindOfClass:[AXPField class]] && ((AXPField *)g_views[id]).currentEditor) return (AXPField *)g_views[id];
+    if ([window->views[id] isKindOfClass:[AXPField class]] && ((AXPField *)window->views[id]).currentEditor)
+      return (AXPField *)window->views[id];
   return nil;
 }
 
-static void discard_parked(void) {
-  AXPField *field = g_parked;
-  g_parked = nil;
+static void discard_parked(AXPWindow *window) {
+  AXPField *field = window->parked;
+  window->parked = nil;
   [field removeFromSuperview];
 }
 
@@ -243,7 +275,7 @@ static void post_drain(void *ctx, axp_app *app) {
 
 static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t parent,
                                  const char *text, const axp_ui_handle_v1 *token) {
-  (void)ctx;
+  AXPWindow *window = window_of(ctx);
   NSView *view;
   switch (kind) {
     case AXP_NODE_COLUMN:
@@ -286,9 +318,10 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
       break;
     }
     case AXP_NODE_FIELD: {
-      const int64_t number = axp_app_field(g_app, *token);
-      AXPField *field = g_parked && g_parked.field == number ? g_parked : [[AXPField alloc] initWithField:number];
-      if (field == g_parked) g_parked = nil;
+      const int64_t number = axp_app_field(window->app, *token);
+      AXPField *parked = window->parked;
+      AXPField *field = parked && parked.field == number ? parked : [[AXPField alloc] initWithField:number];
+      if (field == parked) window->parked = nil;
       field.pressToken = *token;
       if (![field show:text]) return AXP_UI_BAD_ARGUMENT;
       view = field;
@@ -297,27 +330,27 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
     default:
       return AXP_UI_UNSUPPORTED;
   }
-  g_views[id] = view;
+  window->views[id] = view;
   if (parent == 0) {
-    NSView *content = g_window.contentView;
+    NSView *content = window->content;
     view.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:view];
     [NSLayoutConstraint activateConstraints:@[
       [view.topAnchor constraintEqualToAnchor:content.topAnchor constant:24],
       [view.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:24],
       [view.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-24],
+      [view.bottomAnchor constraintLessThanOrEqualToAnchor:content.bottomAnchor constant:-24],
     ]];
   } else {
     /* addArrangedSubview alone takes a parked field out of the window first. */
-    [g_views[parent] addSubview:view];
-    [(NSStackView *)g_views[parent] addArrangedSubview:view];
+    [window->views[parent] addSubview:view];
+    [(NSStackView *)window->views[parent] addArrangedSubview:view];
   }
   return AXP_UI_OK;
 }
 
 static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
-  (void)ctx;
-  NSView *view = g_views[id];
+  NSView *view = window_of(ctx)->views[id];
   if ([view isKindOfClass:[AXPSwitch class]]) return show_switch((AXPSwitch *)view, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   if ([view isKindOfClass:[AXPSlider class]]) return show_slider((AXPSlider *)view, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   if ([view isKindOfClass:[AXPField class]]) return [(AXPField *)view show:text] ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
@@ -327,10 +360,8 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   return AXP_UI_OK;
 }
 
-static axp_lost_focus g_lost;
-
-static int look_of(uint32_t id, axp_look *look) {
-  NSView *view = g_views[id];
+static int look_of(void *ctx, uint32_t id, axp_look *look) {
+  NSView *view = window_of(ctx)->views[id];
   if ([view isKindOfClass:[AXPButton class]]) {
     look->kind = AXP_NODE_BUTTON;
     strlcpy(look->text, ((AXPButton *)view).title.UTF8String, sizeof look->text);
@@ -344,107 +375,162 @@ static int look_of(uint32_t id, axp_look *look) {
   return look->kind != 0;
 }
 
-static uint32_t focused_node(void) {
+static uint32_t focused_node(AXPWindow *window) {
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
-    if (g_views[id] && g_views[id] == g_window.firstResponder) return id;
+    if (window->views[id] && window->views[id] == window.firstResponder) return id;
   return 0;
 }
 
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
-  (void)ctx;
-  axp_focus_removing(&g_lost, look_of, focused_node(), id);
-  if (g_views[id] == focused_field() && g_views[id]) {
+  AXPWindow *window = window_of(ctx);
+  axp_focus_removing(&window->lost, look_of, ctx, focused_node(window), id);
+  NSView *view = window->views[id];
+  if (view && view == focused_field(window)) {
     /* Moving it inside the window keeps it focused, also if its parent goes. */
-    g_parked = (AXPField *)g_views[id];
-    [g_window.contentView addSubview:g_parked];
+    window->parked = (AXPField *)view;
+    [window->content addSubview:view];
   } else {
-    [g_views[id] removeFromSuperview];
+    [view removeFromSuperview];
   }
-  g_views[id] = nil;
+  window->views[id] = nil;
   return AXP_UI_OK;
 }
 
 static void committed(void *ctx, uint64_t revision) {
-  (void)ctx;
+  AXPWindow *window = window_of(ctx);
   (void)revision;
-  discard_parked();
-  const uint32_t again = axp_focus_committed(&g_lost, look_of);
-  if (again) [g_window makeFirstResponder:g_views[again]];
+  discard_parked(window);
+  const uint32_t again = axp_focus_committed(&window->lost, look_of, ctx);
+  if (again) [window makeFirstResponder:window->views[again]];
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
-    if ([g_views[id] isKindOfClass:[AXPField class]]) [(AXPField *)g_views[id] reportAgain];
+    if ([window->views[id] isKindOfClass:[AXPField class]]) [(AXPField *)window->views[id] reportAgain];
 }
 
-
 static void quarantined(void *ctx, axp_ui_result why) {
-  (void)ctx;
-  discard_parked();
+  AXPWindow *window = window_of(ctx);
+  discard_parked(window);
   NSTextField *label = [NSTextField labelWithString:[NSString stringWithFormat:@"This app stopped (error %d).", why]];
+  /* At the bottom of the window, over the view that stays there. */
   label.frame = NSMakeRect(24, 24, 320, 24);
-  [g_window.contentView addSubview:label];
+  label.drawsBackground = YES;
+  label.backgroundColor = NSColor.windowBackgroundColor;
+  [window.contentView addSubview:label];
+}
+
+static AXPWindow *make_window(NSString *title) {
+  AXPWindow *window = [[AXPWindow alloc]
+      initWithContentRect:NSMakeRect(200, 200, 480, 320)
+                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+                  backing:NSBackingStoreBuffered
+                    defer:NO];
+  window.title = title;
+  window.delegate = g_target;
+  window.releasedWhenClosed = NO;
+  NSScrollView *scroll = [[NSScrollView alloc] init];
+  scroll.hasVerticalScroller = YES;
+  scroll.hasHorizontalScroller = YES;
+  scroll.autohidesScrollers = YES;
+  scroll.drawsBackground = NO;
+  NSView *content = [[AXPContent alloc] init];
+  content.translatesAutoresizingMaskIntoConstraints = NO;
+  scroll.documentView = content;
+  /* Beside the scroll view there is room for a message: a scroll view counts from the top, and
+   * doesn't move what else is in it when the window changes its size. */
+  scroll.frame = window.contentView.bounds;
+  scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [window.contentView addSubview:scroll];
+  window->content = content;
+  /* As big as the window, or bigger if the view needs it. */
+  NSLayoutConstraint *width = [content.widthAnchor constraintEqualToAnchor:scroll.contentView.widthAnchor];
+  NSLayoutConstraint *height = [content.heightAnchor constraintEqualToAnchor:scroll.contentView.heightAnchor];
+  width.priority = height.priority = NSLayoutPriorityDefaultLow;
+  [NSLayoutConstraint activateConstraints:@[
+    [content.topAnchor constraintEqualToAnchor:scroll.contentView.topAnchor],
+    [content.leadingAnchor constraintEqualToAnchor:scroll.contentView.leadingAnchor],
+    [content.widthAnchor constraintGreaterThanOrEqualToAnchor:scroll.contentView.widthAnchor],
+    [content.heightAnchor constraintGreaterThanOrEqualToAnchor:scroll.contentView.heightAnchor],
+    width, height,
+  ]];
+  return window;
+}
+
+static axp_adapter_v1 adapter_for(AXPWindow *window) {
+  return (axp_adapter_v1){
+      sizeof(axp_adapter_v1), 0, (__bridge void *)window, is_ui, post_drain, create_node, set_text, remove_node,
+      committed, quarantined,
+  };
+}
+
+static void clear_window(AXPWindow *window) {
+  window->app = NULL;
+  for (uint32_t id = AXP_UI_MAX_NODES; id >= 1; --id) {
+    [window->views[id] removeFromSuperview];
+    window->views[id] = nil;
+  }
 }
 
 static int smoke_ready(void *ctx) {
-  (void)ctx;
-  return g_window.isVisible && g_views[1].window == g_window;
+  AXPWindow *window = window_of(ctx);
+  return window.isVisible && window->views[1].window == window;
 }
 
 static int smoke_press(void *ctx, uint32_t node) {
-  (void)ctx;
-  if (node > AXP_UI_MAX_NODES || g_views[node].window == nil) return 0;
-  if ([g_views[node] isKindOfClass:[AXPField class]]) {
-    NSTextView *editor = ((AXPField *)g_views[node]).editor;
+  AXPWindow *window = window_of(ctx);
+  if (node > AXP_UI_MAX_NODES || window->views[node].window == nil) return 0;
+  if ([window->views[node] isKindOfClass:[AXPField class]]) {
+    NSTextView *editor = ((AXPField *)window->views[node]).editor;
     [editor keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
-                                 windowNumber:g_window.windowNumber context:nil characters:@"\r"
+                                 windowNumber:window.windowNumber context:nil characters:@"\r"
                   charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36]];
     return editor != nil;
   }
-  if (![g_views[node] isKindOfClass:[AXPButton class]] && ![g_views[node] isKindOfClass:[AXPSwitch class]]) return 0;
-  [(NSControl *)g_views[node] performClick:nil];
+  if (![window->views[node] isKindOfClass:[AXPButton class]] && ![window->views[node] isKindOfClass:[AXPSwitch class]]) return 0;
+  [(NSControl *)window->views[node] performClick:nil];
   return 1;
 }
 
-static NSEvent *mouse_event(NSEventType type, NSPoint at) {
+static NSEvent *mouse_event(AXPWindow *window, NSEventType type, NSPoint at) {
   return [NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
-                        windowNumber:g_window.windowNumber context:nil eventNumber:0 clickCount:1
+                        windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1
                             pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
 }
 
 static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
-  (void)ctx;
-  if (node > AXP_UI_MAX_NODES || g_views[node].window == nil || ![g_views[node] isKindOfClass:[AXPSlider class]]) return 0;
-  AXPSlider *slider = (AXPSlider *)g_views[node];
+  AXPWindow *window = window_of(ctx);
+  if (node > AXP_UI_MAX_NODES || window->views[node].window == nil || ![window->views[node] isKindOfClass:[AXPSlider class]]) return 0;
+  AXPSlider *slider = (AXPSlider *)window->views[node];
   /* One step up is a real arrow key, one step down is VoiceOver's action and the
    * minimum is a real drag to the far left. A drag can't hit other values exactly
    * on every macOS, so those set the value and send the action a drag ends in. */
   if (value == slider.guest.value + 1) {
     const unichar arrow = NSRightArrowFunctionKey;
     NSString *key = [NSString stringWithCharacters:&arrow length:1];
-    [g_window makeFirstResponder:slider];
+    [window makeFirstResponder:slider];
     [slider keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
                                 modifierFlags:NSEventModifierFlagFunction | NSEventModifierFlagNumericPad
-                                    timestamp:0 windowNumber:g_window.windowNumber context:nil
+                                    timestamp:0 windowNumber:window.windowNumber context:nil
                                    characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:124]];
     return 1;
   }
   if (value == slider.guest.value - 1) return [slider accessibilityPerformDecrement];
   if (value == slider.guest.min) {
-    const uint32_t before = axp_app_pending_events(g_app);
+    const uint32_t before = axp_app_pending_events(window->app);
     const NSRect knob = [slider.cell knobRectFlipped:slider.isFlipped];
     const NSPoint from = [slider convertPoint:NSMakePoint(NSMidX(knob), NSMidY(knob)) toView:nil];
     const NSPoint to = [slider convertPoint:NSMakePoint(0, NSMidY(knob)) toView:nil];
     /* On macOS 15 mouseDown reads the rest of the drag from the queue, and uses only
      * the first move in it. On macOS 26 it returns at once and the loop delivers the
      * rest. Count after each event, because fetching the next one can drain the app. */
-    [NSApp postEvent:mouse_event(NSEventTypeLeftMouseDragged, to) atStart:NO];
-    [NSApp postEvent:mouse_event(NSEventTypeLeftMouseUp, to) atStart:NO];
-    [NSApp sendEvent:mouse_event(NSEventTypeLeftMouseDown, from)];
-    uint32_t reported = axp_app_pending_events(g_app) - before;
+    [NSApp postEvent:mouse_event(window, NSEventTypeLeftMouseDragged, to) atStart:NO];
+    [NSApp postEvent:mouse_event(window, NSEventTypeLeftMouseUp, to) atStart:NO];
+    [NSApp sendEvent:mouse_event(window, NSEventTypeLeftMouseDown, from)];
+    uint32_t reported = axp_app_pending_events(window->app) - before;
     NSEvent *next;
     while (reported == 0 &&
            (next = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp untilDate:nil
                                          inMode:NSEventTrackingRunLoopMode dequeue:YES])) {
       [NSApp sendEvent:next];
-      reported = axp_app_pending_events(g_app) - before;
+      reported = axp_app_pending_events(window->app) - before;
     }
     return reported == 1;
   }
@@ -456,20 +542,20 @@ static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
  * isn't ASCII goes in the way an input method does it, and stays unfinished until the
  * next call, so a field that was rebuilt in between must still be composing. */
 static int smoke_type(void *ctx, uint32_t node, const char *text) {
-  (void)ctx;
+  AXPWindow *window = window_of(ctx);
   static int64_t typing_in;
   static BOOL composing;
-  if (node > AXP_UI_MAX_NODES || g_views[node].window == nil || ![g_views[node] isKindOfClass:[AXPField class]]) return 0;
-  AXPField *field = (AXPField *)g_views[node];
+  if (node > AXP_UI_MAX_NODES || window->views[node].window == nil || ![window->views[node] isKindOfClass:[AXPField class]]) return 0;
+  AXPField *field = (AXPField *)window->views[node];
   NSString *wanted = ns(text);
   const NSRange here = NSMakeRange(NSNotFound, 0);
   if (typing_in != field.field || field.text.length == 0) {
-    if (!field.editor) [g_window makeFirstResponder:field];
+    if (!field.editor) [window makeFirstResponder:field];
     typing_in = field.field;
     composing = NO;
   }
   NSTextView *editor = field.editor;
-  if (!editor || g_window.firstResponder != editor || editor.hasMarkedText != composing) return 0;
+  if (!editor || window.firstResponder != editor || editor.hasMarkedText != composing) return 0;
   [editor unmarkText];
   for (int n = 0; n < 300 && ![wanted hasPrefix:field.text] && field.text.length; ++n) [editor deleteBackward:nil];
   for (NSUInteger at = field.text.length; at < wanted.length; ++at) {
@@ -482,9 +568,9 @@ static int smoke_type(void *ctx, uint32_t node, const char *text) {
 }
 
 static int smoke_read(void *ctx, uint32_t node, char *out, size_t capacity) {
-  (void)ctx;
-  if (node > AXP_UI_MAX_NODES || g_views[node].window == nil) return 0;
-  NSView *view = g_views[node];
+  AXPWindow *window = window_of(ctx);
+  if (node > AXP_UI_MAX_NODES || window->views[node].window == nil) return 0;
+  NSView *view = window->views[node];
   NSString *text = nil;
   if ([view isKindOfClass:[AXPSwitch class]]) text = ((AXPSwitch *)view).state == NSControlStateValueOn ? @"1" : @"0";
   else if ([view isKindOfClass:[AXPSlider class]]) {
@@ -500,67 +586,211 @@ static int smoke_read(void *ctx, uint32_t node, char *out, size_t capacity) {
 }
 
 /* Renders the content view itself, so no screen-recording permission is needed. */
-static void write_screenshot(NSString *path) {
-  NSView *content = g_window.contentView;
+static void write_screenshot(NSWindow *window, NSString *path) {
+  NSView *content = window.contentView;
   NSBitmapImageRep *rep = [content bitmapImageRepForCachingDisplayInRect:content.bounds];
   [content cacheDisplayInRect:content.bounds toBitmapImageRep:rep];
   NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
   [png writeToFile:path atomically:YES];
 }
 
+#ifdef AXP_APP_PROCESS
+/* ---- an app that is an Atto process ---- */
+static axp_atto_app *g_process;
+static NSMutableArray<AXPWindow *> *g_windows; /* one for each open screen */
+static NSMutableArray<dispatch_source_t> *g_sources;
+static dispatch_source_t g_blocked;
+static axp_screen_smoke g_screens;
+static BOOL g_testing;
+#define STOPPED 143 /* the exit code of a process that was asked to stop, see AttoAppHostV1.h */
+
+static axp_ui_result open_screen(void *ctx, const char *name, const char *title, axp_adapter_v1 *adapter) {
+  (void)ctx;
+  AXPWindow *window = make_window(ns(title));
+  window->name = ns(name);
+  [window cascadeTopLeftFromPoint:NSMakePoint(200 + 40.0 * g_windows.count, 700 - 40.0 * g_windows.count)];
+  [g_windows addObject:window];
+  *adapter = adapter_for(window);
+  return AXP_UI_OK;
+}
+static void opened(void *ctx, void *screen, axp_app *app) {
+  (void)ctx;
+  window_of(screen)->app = app;
+  [window_of(screen) makeKeyAndOrderFront:nil];
+}
+static void focus_screen(void *ctx, void *screen) {
+  (void)ctx;
+  [window_of(screen) makeKeyAndOrderFront:nil];
+}
+static void close_screen(void *ctx, void *screen) {
+  (void)ctx;
+  AXPWindow *window = window_of(screen);
+  clear_window(window);
+  [window close];
+  [g_windows removeObject:window];
+}
+static void log_line(void *ctx, const char *line, size_t len) {
+  (void)ctx;
+  fprintf(stderr, "%.*s\n", (int)MIN(len, (size_t)INT_MAX), line);
+}
+
+/* `quitting`: the user quits, and the app's process is stopped for that. */
+static void end_process(BOOL quitting) {
+  if (!g_process) return;
+  for (dispatch_source_t source in g_sources) dispatch_source_cancel(source);
+  [g_sources removeAllObjects];
+  if (g_blocked) dispatch_source_cancel(g_blocked);
+  g_blocked = nil;
+  int code = axp_atto_app_stop(g_process, 5000);
+  g_process = NULL;
+  if (quitting && code == STOPPED) code = 0;
+  if (!g_testing) exit(code < 0 ? 1 : code);
+  axp_screen_smoke_ended(&g_screens, code);
+  char line[1024];
+  axp_screen_smoke_report(&g_screens, "macos", line, sizeof line);
+  puts(line);
+  fflush(stdout);
+  exit(g_screens.status == AXP_SMOKE_PASS ? 0 : 1);
+}
+
+static void run_process(void) {
+  if (g_process && !axp_atto_app_run(g_process)) end_process(NO);
+}
+/* The app reads more slowly than the user acts. */
+static void events_waiting(void *ctx, axp_process *process) {
+  (void)ctx;
+  (void)process;
+  const int fd = g_process ? axp_atto_app_blocked_input(g_process) : -1;
+  if (fd < 0 || g_blocked) return;
+  g_blocked = dispatch_source_create(DISPATCH_SOURCE_TYPE_WRITE, (uintptr_t)fd, 0, dispatch_get_main_queue());
+  dispatch_source_set_event_handler(g_blocked, ^{
+    dispatch_source_cancel(g_blocked);
+    g_blocked = nil;
+    run_process();
+  });
+  dispatch_activate(g_blocked);
+}
+
+static void *smoke_screen(void *ctx, const char *name) {
+  (void)ctx;
+  for (AXPWindow *window in g_windows)
+    if ([window->name isEqualToString:ns(name)]) return (__bridge void *)window;
+  return NULL;
+}
+static void smoke_close(void *ctx, void *screen) {
+  (void)ctx;
+  [window_of(screen) performClose:nil];
+}
+static void smoke_step(void) {
+  static const axp_screen_driver driver = {
+      {NULL, smoke_press, smoke_read, smoke_ready, smoke_pick, smoke_type}, NULL, smoke_screen, smoke_close,
+  };
+  const size_t before = g_screens.step;
+  const axp_smoke_status status = axp_screen_smoke_tick(&g_screens, &driver);
+  const char *shot = getenv("AXP_SCREENSHOT"); /* a folder here: one picture after each step */
+  if (shot && g_screens.step != before)
+    for (AXPWindow *window in g_windows)
+      write_screenshot(window, [NSString stringWithFormat:@"%s/%02zu-%@.png", shot, g_screens.step, window->name]);
+  if (status == AXP_SMOKE_FAIL) end_process(NO);
+}
+
+static BOOL start_process(void) {
+  g_windows = [NSMutableArray array];
+  g_sources = [NSMutableArray array];
+  const axp_process_host_v1 host = {
+      sizeof host, 0, NULL, open_screen, opened, focus_screen, close_screen, log_line, events_waiting,
+  };
+  if (axp_atto_app_start(&host, 0, NULL, &g_process) != AXP_UI_OK) return NO;
+  const int read_from[] = {axp_atto_app_output(g_process), axp_atto_app_errors(g_process)};
+  for (int i = 0; i < 2; ++i) {
+    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)read_from[i], 0,
+                                                      dispatch_get_main_queue());
+    dispatch_source_set_event_handler(source, ^{ run_process(); });
+    [g_sources addObject:source];
+    dispatch_activate(source);
+  }
+  g_testing = getenv("AXP_SMOKE") != NULL;
+  if (g_testing) {
+    axp_screen_smoke_begin(&g_screens, axp_screen_smoke_linked());
+    [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
+      (void)timer;
+      smoke_step();
+    }];
+  }
+  return YES;
+}
+#endif
+
 @implementation AXPTarget {
   axp_smoke _smoke;
   axp_smoke_driver _driver;
   NSTimer *_timer;
-  AXPEditor *_editor;
 }
 
+/* A control that a new view has taken away is in no window. If its action still comes, it
+ * does nothing. */
 - (void)pressed:(AXPButton *)sender {
-  [focused_field() finish];
-  axp_app_press(g_app, sender.pressToken);
+  AXPWindow *window = window_around(sender);
+  if (!window) return;
+  [focused_field(window) finish];
+  axp_app_press(window->app, sender.pressToken);
 }
 
 - (void)toggled:(AXPSwitch *)sender {
   sender.state = sender.guestState;
-  [focused_field() finish];
-  axp_app_press(g_app, sender.pressToken);
+  AXPWindow *window = window_around(sender);
+  if (!window) return;
+  [focused_field(window) finish];
+  axp_app_press(window->app, sender.pressToken);
 }
 
 - (void)slid:(AXPSlider *)sender {
   const axp_wire_slider guest = sender.guest;
   const int64_t picked = guest.min + llround(sender.doubleValue);
   sender.doubleValue = (double)(guest.value - guest.min);
-  if (picked == guest.value) return;
-  [focused_field() finish];
-  axp_app_press_slider(g_app, sender.pressToken, picked);
+  AXPWindow *window = window_around(sender);
+  if (picked == guest.value || !window) return;
+  [focused_field(window) finish];
+  axp_app_press_slider(window->app, sender.pressToken, picked);
 }
 
-- (id)windowWillReturnFieldEditor:(NSWindow *)window toObject:(id)client {
-  (void)window;
+- (id)windowWillReturnFieldEditor:(NSWindow *)sender toObject:(id)client {
   if (![client isKindOfClass:[AXPField class]]) return nil;
-  if (!_editor) {
-    _editor = [[AXPEditor alloc] init];
-    _editor.fieldEditor = YES;
+  AXPWindow *window = (AXPWindow *)sender;
+  if (!window->editor) {
+    window->editor = [[AXPEditor alloc] init];
+    window->editor.fieldEditor = YES;
   }
-  return _editor;
+  return window->editor;
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
   (void)app;
+#ifdef AXP_APP_PROCESS
+  return NO; /* the app decides */
+#else
   return YES;
+#endif
 }
+
+#ifdef AXP_APP_PROCESS
+- (BOOL)windowShouldClose:(NSWindow *)window {
+  if (g_process) axp_process_close_screen(axp_atto_app_process(g_process), (__bridge void *)window);
+  return NO; /* close_screen has closed it */
+}
+#endif
 
 - (void)applicationWillTerminate:(NSNotification *)note {
   (void)note;
+#ifdef AXP_APP_PROCESS
+  end_process(YES);
+#endif
   if (!g_app) return;
   axp_app *retiring = g_app;
   g_app = NULL; /* revoke queued dispatch callbacks before destroying */
   axp_drain_retire(&g_epoch, (uintptr_t)retiring);
   axp_app_close(retiring);
-  for (uint32_t id = AXP_UI_MAX_NODES; id >= 1; --id) {
-    [g_views[id] removeFromSuperview];
-    g_views[id] = nil;
-  }
+  clear_window(g_window);
   axp_app_destroy(retiring);
 }
 
@@ -573,32 +803,36 @@ static void write_screenshot(NSString *path) {
   puts(line);
   fflush(stdout);
   const char *shot = getenv("AXP_SCREENSHOT");
-  if (shot) write_screenshot(ns(shot));
+  if (shot) write_screenshot(g_window, ns(shot));
   [NSApp stop:nil];
   exit(status == AXP_SMOKE_PASS ? 0 : 1);
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
   (void)note;
-  const axp_adapter_v1 adapter = {
-      sizeof adapter, 0, NULL, is_ui, post_drain, create_node, set_text, remove_node, committed, quarantined,
-  };
-  g_window = [[NSWindow alloc]
-      initWithContentRect:NSMakeRect(200, 200, 480, 320)
-                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
-                  backing:NSBackingStoreBuffered
-                    defer:NO];
-  g_window.title = @"AttoXP";
-  g_window.delegate = self;
-  g_window.releasedWhenClosed = NO;
+#ifdef AXP_APP_PROCESS
+  if (!start_process()) exit(1);
+  /* A test leaves the keyboard to whoever is using this Mac. */
+  if (!g_testing) [NSApp activateIgnoringOtherApps:YES];
+#else
+  [self startGuest];
+#endif
+}
+
+#ifndef AXP_APP_PROCESS
+- (void)startGuest {
+  g_window = make_window(@"AttoXP");
+  const axp_adapter_v1 adapter = adapter_for(g_window);
   const axp_ui_result created = axp_app_create(axp_guest_linked(), &adapter, &g_app);
   axp_ui_result started = created;
   if (created == AXP_UI_OK) {
+    g_window->app = g_app;
     started = axp_drain_bind(&g_epoch, (uintptr_t)g_app)
                   ? axp_app_start(g_app) : AXP_UI_BAD_ARGUMENT;
     if (started != AXP_UI_OK) {
       axp_app *retiring = g_app;
       g_app = NULL;
+      g_window->app = NULL;
       axp_drain_retire(&g_epoch, (uintptr_t)retiring);
       axp_app_close(retiring);
       axp_app_destroy(retiring);
@@ -612,7 +846,7 @@ static void write_screenshot(NSString *path) {
     return;
   }
   if (getenv("AXP_SMOKE")) {
-    _driver = (axp_smoke_driver){NULL, smoke_press, smoke_read, smoke_ready, smoke_pick, smoke_type};
+    _driver = (axp_smoke_driver){(__bridge void *)g_window, smoke_press, smoke_read, smoke_ready, smoke_pick, smoke_type};
     axp_smoke_begin(&_smoke, axp_smoke_linked());
     _timer = [NSTimer scheduledTimerWithTimeInterval:0.02
                                               target:self
@@ -621,6 +855,7 @@ static void write_screenshot(NSString *path) {
                                              repeats:YES];
   }
 }
+#endif
 @end
 
 /* Without an Edit menu, Command-V and the others do nothing in a text field. */

@@ -537,7 +537,8 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
 static axp_lost_focus g_lost;
 static int g_lost_active; /* the focus was in this window, and not only waiting for it in g_focus */
 
-static int look_of(uint32_t id, axp_look *look) {
+static int look_of(void *ctx, uint32_t id, axp_look *look) {
+  (void)ctx;
   const node *n = &g_nodes[id];
   if (!n->live || (!is_pressable(n->kind) && n->kind != AXP_NODE_SLIDER)) return 0;
   look->kind = n->kind;
@@ -557,7 +558,7 @@ static void removing(uint32_t id) {
   const node *n = GetFocus() ? node_of(GetFocus()) : NULL;
   if (!g_lost.from) g_lost_active = n != NULL;
   if (!n && g_focus) n = node_of(g_focus); /* the window is not active */
-  axp_focus_removing(&g_lost, look_of, n ? (uint32_t)(n - g_nodes) : 0, id);
+  axp_focus_removing(&g_lost, look_of, NULL, n ? (uint32_t)(n - g_nodes) : 0, id);
 }
 
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
@@ -612,7 +613,7 @@ static void committed(void *ctx, uint64_t revision) {
   (void)revision;
   discard_parked();
   order_controls();
-  const uint32_t again = axp_focus_committed(&g_lost, look_of);
+  const uint32_t again = axp_focus_committed(&g_lost, look_of, NULL);
   if (again && g_lost_active) SetFocus(g_nodes[again].hwnd);
   else if (again) g_focus = g_nodes[again].hwnd;
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)

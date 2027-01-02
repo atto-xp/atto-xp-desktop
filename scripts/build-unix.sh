@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Builds a native desktop app on macOS or Linux. `axp` sets these; the defaults
 # build a vendored example. AXP_ACTION: build, run or smoke.
+#
+# An app that is an Atto process comes as the libatto-app.a that scripts/build-atto-app.sh
+# makes: name it in AXP_ATTO_APP, and the folder of AttoAppHostV1.h in AXP_ATTO_INCLUDE.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 vendor="$root/vendor/attoxp"
@@ -8,6 +11,7 @@ app="${AXP_APP_NAME:-counter}"
 guest="${AXP_GUEST_LL:-$vendor/atto-xp-examples/guest/$app.ll}"
 smoke_c="${AXP_SMOKE_C:-$vendor/atto-xp-examples/apps/$app/smoke.c}"
 action="${AXP_ACTION:-build}"
+atto_app="${AXP_ATTO_APP:-}"
 # Strict consumer mode refuses implicit vendored IR and verifies exact bytes.
 bash "$root/scripts/verify-pinned-guest.sh"
 case "$(uname -s)" in
@@ -23,26 +27,37 @@ flags=(-std=c11 -O2 -g -Wall -Wextra -Werror -pedantic
   "-I$vendor/atto-xp-abi/include" "-I$vendor/atto-xp-runtime/include")
 sources=(
   "$vendor/atto-xp-abi/native/attoxp_wire.c"
-  "$vendor/atto-xp-abi/native/attoxp_guest_glue.c"
   "$vendor/atto-xp-runtime/native/attoxp_app.c"
   "$vendor/atto-xp-runtime/native/attoxp_handle_table.c"
   "$vendor/atto-xp-runtime/native/attoxp_smoke.c"
   "$smoke_c"
 )
+if [ -n "$atto_app" ]; then
+  flags+=("-I${AXP_ATTO_INCLUDE:?names the folder of AttoAppHostV1.h}")
+  for name in process screen_smoke atto_app; do sources+=("$vendor/atto-xp-runtime/native/attoxp_$name.c"); done
+else
+  sources+=("$vendor/atto-xp-abi/native/attoxp_guest_glue.c")
+fi
 objects=()
 for source in "${sources[@]}"; do
   object="$out/$(basename "$source").o"
   "$cc" "${flags[@]}" -c "$source" -o "$object"
   objects+=("$object")
 done
-clang -O2 -Wno-override-module -x ir "$guest" -c -o "$out/guest.o"
-objects+=("$out/guest.o")
+adapter_flags=()
+if [ -n "$atto_app" ]; then
+  adapter_flags=(-DAXP_APP_PROCESS)
+  if [ "$platform" = macos ]; then objects+=("$atto_app" -lc++); else objects+=("$atto_app" -lstdc++ -lm); fi
+else
+  clang -O2 -Wno-override-module -x ir "$guest" -c -o "$out/guest.o"
+  objects+=("$out/guest.o")
+fi
 
 if [ "$platform" = macos ]; then
   bundle="$out/$app.app"
   mkdir -p "$bundle/Contents/MacOS"
   binary="$bundle/Contents/MacOS/$app"
-  clang -fobjc-arc -O2 -g -Wall -Wextra -Werror \
+  clang -fobjc-arc -O2 -g -Wall -Wextra -Werror ${adapter_flags[@]+"${adapter_flags[@]}"} \
     "-I$vendor/atto-xp-abi/include" "-I$vendor/atto-xp-runtime/include" \
     "${AXP_ADAPTER:-$root/native/macos/attoxp_appkit.m}" "${objects[@]}" -framework Cocoa -o "$binary"
   cat > "$bundle/Contents/Info.plist" <<PLIST
@@ -62,7 +77,7 @@ else
   read -r -a gtk_flags <<< "$(pkg-config --cflags gtk4)"
   gtk_libs=()
   read -r -a gtk_libs <<< "$(pkg-config --libs gtk4)"
-  "$cc" -std=gnu11 -O2 -g -Wall -Wextra "${gtk_flags[@]}" \
+  "$cc" -std=gnu11 -O2 -g -Wall -Wextra ${adapter_flags[@]+"${adapter_flags[@]}"} "${gtk_flags[@]}" \
     "-I$vendor/atto-xp-abi/include" "-I$vendor/atto-xp-runtime/include" \
     "${AXP_ADAPTER:-$root/native/linux/attoxp_gtk.c}" "${objects[@]}" "${gtk_libs[@]}" -pthread -o "$binary"
 fi

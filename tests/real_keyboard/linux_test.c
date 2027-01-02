@@ -41,17 +41,17 @@ static void xdotool(const char *arguments) {
 }
 
 static void act(const step *s) {
-  const unsigned long window = gdk_x11_surface_get_xid(gtk_native_get_surface(GTK_NATIVE(g_window)));
+  const unsigned long window = gdk_x11_surface_get_xid(gtk_native_get_surface(GTK_NATIVE(g_screen.window)));
   char *line;
   if (s->keys) {
     line = g_strdup_printf("key --delay 120 %s", s->keys);
   } else {
-    GtkWidget *view = g_views[s->click];
+    GtkWidget *view = g_screen.views[s->click];
     const graphene_point_t middle = {(float)gtk_widget_get_width(view) / 2, (float)gtk_widget_get_height(view) / 2};
     graphene_point_t at;
     double dx, dy;
-    g_assert_true(gtk_widget_compute_point(view, GTK_WIDGET(g_window), &middle, &at));
-    gtk_native_get_surface_transform(GTK_NATIVE(g_window), &dx, &dy);
+    g_assert_true(gtk_widget_compute_point(view, GTK_WIDGET(g_screen.window), &middle, &at));
+    gtk_native_get_surface_transform(GTK_NATIVE(g_screen.window), &dx, &dy);
     line = g_strdup_printf("windowfocus --sync %lu mousemove --window %lu %d %d click 1", window, window,
                            (int)(at.x + dx), (int)(at.y + dy));
   }
@@ -61,26 +61,26 @@ static void act(const step *s) {
 
 static int shows(uint32_t node, const char *wanted) {
   char text[512];
-  return smoke_read(NULL, node, text, sizeof text) && strcmp(text, wanted) == 0;
+  return smoke_read(&g_screen, node, text, sizeof text) && strcmp(text, wanted) == 0;
 }
 
 /* A click moves the focus to what was clicked. Keys need the field to have it. */
 static int focus_is_on(GtkWidget *view) {
-  return gtk_window_get_focus(g_window) == view || has_focus(view);
+  return gtk_window_get_focus(g_screen.window) == view || has_focus(view);
 }
 
 static gboolean tick(gpointer unused) {
   (void)unused;
-  if (!g_app || !smoke_ready(NULL)) return G_SOURCE_CONTINUE;
+  if (!g_app || !smoke_ready(&g_screen)) return G_SOURCE_CONTINUE;
   const step *s = &STEPS[g_step];
-  const char *word = field_of(g_views[FIELD])->preedit;
+  const char *word = field_of(g_screen.views[FIELD])->preedit;
   if (!g_sent) {
     act(s);
     g_sent = 1;
     g_waited = 0;
     return G_SOURCE_CONTINUE;
   }
-  if (focus_is_on(g_views[s->click ? s->click : FIELD]) && shows(FIELD, s->typed) && strcmp(word, s->word) == 0 &&
+  if (focus_is_on(g_screen.views[s->click ? s->click : FIELD]) && shows(FIELD, s->typed) && strcmp(word, s->word) == 0 &&
       shows(GREETING, s->greeting) && shows(STATUS, s->status)) {
     printf("step %zu ok: \"%s\", unfinished \"%s\", %s\n", g_step + 1, s->typed, word, s->status);
     g_sent = 0;
@@ -90,9 +90,9 @@ static gboolean tick(gpointer unused) {
     return G_SOURCE_CONTINUE;
   } else {
     char typed[512] = "?", greeting[512] = "?", status[512] = "?";
-    smoke_read(NULL, FIELD, typed, sizeof typed);
-    smoke_read(NULL, GREETING, greeting, sizeof greeting);
-    smoke_read(NULL, STATUS, status, sizeof status);
+    smoke_read(&g_screen, FIELD, typed, sizeof typed);
+    smoke_read(&g_screen, GREETING, greeting, sizeof greeting);
+    smoke_read(&g_screen, STATUS, status, sizeof status);
     printf("step %zu FAIL: wanted \"%s\", unfinished \"%s\", %s, %s\n", g_step + 1, s->typed, s->word, s->greeting, s->status);
     printf("  got \"%s\", unfinished \"%s\", %s, %s\n", typed, word, greeting, status);
   }

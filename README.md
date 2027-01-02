@@ -5,6 +5,21 @@ Native desktop adapters for macOS, Windows and Linux.
 **Status:** real AppKit, GTK4 and Win32 adapters under `native/`, which run any `.atto` guest. Try `AXP_ACTION=smoke bash scripts/build-unix.sh`, or `scripts/build-windows.ps1` on Windows. `native/desktop_counter.c` is the older headless counter slice.
 
 
+## An app that is an Atto process
+
+An app can be a whole Atto process with several actors and several screens. Each screen is
+a window here (macOS and Linux). `apps/todo` in atto-xp-examples is one:
+
+```sh
+bash scripts/build-atto-app.sh vendor/attoxp/atto-xp-examples/guest/todo.ll /path/to/atto-source.llvm .build/todo-process
+AXP_ATTO_APP=$PWD/.build/todo-process/libatto-app.a \
+AXP_ATTO_INCLUDE=/path/to/atto-source.llvm/src/main/cpp/oreslang/runtime \
+AXP_APP_NAME=todo AXP_ACTION=run bash scripts/build-unix.sh
+```
+
+With `AXP_ACTION=smoke` a script types and clicks in the real widgets. `AXP_SCREENSHOT`
+then names a folder for a picture of each step (macOS).
+
 ## Scope
 
 ## Strict compiler-generated IR input

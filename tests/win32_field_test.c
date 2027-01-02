@@ -69,6 +69,7 @@ static void clear(void) {
 static HWND button(void) { return g_nodes[find(AXP_NODE_BUTTON)].hwnd; }
 
 static const void *control(uint32_t id) { return g_nodes[id].hwnd; }
+static void *adapter_ctx(void) { return NULL; }
 static uint32_t focused(void) {
   for (uint32_t id = 1; GetFocus() && id <= AXP_UI_MAX_NODES; ++id)
     if (g_nodes[id].live && g_nodes[id].hwnd == GetFocus()) return id;

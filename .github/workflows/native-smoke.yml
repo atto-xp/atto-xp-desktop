@@ -35,7 +35,26 @@ jobs:
         run: AXP_APP_NAME=field AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/field.png bash scripts/build-unix.sh
       - name: Greeting, a text field written in Atto, on real AppKit widgets
         run: AXP_APP_NAME=greeting AXP_ACTION=smoke AXP_SCREENSHOT=$PWD/greeting.png bash scripts/build-unix.sh
-      - name: Focus on controls that are created again, on real AppKit widgets
+      # The runtime of an app that is an Atto process. A commit of atto-source.llvm.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
+        with:
+          repository: atto-lang/atto-source.llvm
+          ref: 1e292b4979a82f9f4092c1449c63334f29c6cf43
+          path: .build/atto-source.llvm
+          persist-credentials: false
+      - name: To-do, an Atto process with two screens, on real AppKit widgets
+        env:
+          AXP_ATTO_INCLUDE: ${{ github.workspace }}/.build/atto-source.llvm/src/main/cpp/oreslang/runtime
+          AXP_ATTO_APP: ${{ github.workspace }}/.build/todo-process/libatto-app.a
+        run: |
+          bash scripts/build-atto-app.sh vendor/attoxp/atto-xp-examples/guest/todo.ll .build/atto-source.llvm .build/todo-process
+          AXP_SCREENSHOT=$PWD AXP_APP_NAME=todo AXP_ACTION=smoke bash scripts/build-unix.sh
+      - name: Quitting an app that is an Atto process is no failure
+        env:
+          AXP_ATTO_INCLUDE: ${{ github.workspace }}/.build/atto-source.llvm/src/main/cpp/oreslang/runtime
+          AXP_ATTO_APP: ${{ github.workspace }}/.build/todo-process/libatto-app.a
+        run: AXP_APP_NAME=todo AXP_ACTION=run AXP_OUT=$PWD/.build/quit AXP_ADAPTER=$PWD/tests/appkit_quit_test.m bash scripts/build-unix.sh
+      - name: Focus and typing in rebuilt controls and in two windows, on real AppKit widgets
         run: AXP_APP_NAME=field AXP_ACTION=run AXP_OUT=$PWD/.build/focus AXP_ADAPTER=$PWD/tests/appkit_focus_test.m bash scripts/build-unix.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2, fixed upstream commit
         if: always()
@@ -72,7 +91,21 @@ jobs:
         run: AXP_APP_NAME=field AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
       - name: Greeting, a text field written in Atto, on real GTK4 widgets
         run: AXP_APP_NAME=greeting AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
-      - name: Focus on controls that are created again, on real GTK4 widgets
+      # The runtime of an app that is an Atto process. A commit of atto-source.llvm.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, fixed upstream commit
+        with:
+          repository: atto-lang/atto-source.llvm
+          ref: 1e292b4979a82f9f4092c1449c63334f29c6cf43
+          path: .build/atto-source.llvm
+          persist-credentials: false
+      - name: To-do, an Atto process with two screens, on real GTK4 widgets
+        env:
+          AXP_ATTO_INCLUDE: ${{ github.workspace }}/.build/atto-source.llvm/src/main/cpp/oreslang/runtime
+          AXP_ATTO_APP: ${{ github.workspace }}/.build/todo-process/libatto-app.a
+        run: |
+          bash scripts/build-atto-app.sh vendor/attoxp/atto-xp-examples/guest/todo.ll .build/atto-source.llvm .build/todo-process
+          AXP_APP_NAME=todo AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
+      - name: Focus and typing in rebuilt controls and in two windows, on real GTK4 widgets
         run: AXP_APP_NAME=field AXP_ACTION=run AXP_OUT=$PWD/.build/focus AXP_ADAPTER=$PWD/tests/gtk_focus_test.c xvfb-run -a bash scripts/build-unix.sh
   linux-keyboard:
     runs-on: ubuntu-24.04
