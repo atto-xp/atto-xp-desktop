@@ -410,8 +410,15 @@ static void quarantined(void *ctx, axp_ui_result why) {
   AXPWindow *window = window_of(ctx);
   discard_parked(window);
   NSTextField *label = [NSTextField labelWithString:[NSString stringWithFormat:@"This app stopped (error %d).", why]];
-  label.frame = NSMakeRect(24, 24, 320, 24);
-  [window.contentView addSubview:label];
+  /* At the bottom of the window, over the view that stays there. The scroll view counts from
+   * the top. */
+  NSView *around = window.contentView;
+  [label sizeToFit];
+  [label setFrameOrigin:NSMakePoint(24, NSHeight(around.bounds) - NSHeight(label.frame) - 24)];
+  label.autoresizingMask = NSViewMinYMargin;
+  label.drawsBackground = YES;
+  label.backgroundColor = NSColor.windowBackgroundColor;
+  [around addSubview:label];
 }
 
 static AXPWindow *make_window(NSString *title) {
@@ -595,6 +602,7 @@ static NSMutableArray<dispatch_source_t> *g_sources;
 static dispatch_source_t g_blocked;
 static axp_screen_smoke g_screens;
 static BOOL g_testing;
+#define STOPPED 143 /* the exit code of a process that was asked to stop, see AttoAppHostV1.h */
 
 static axp_ui_result open_screen(void *ctx, const char *name, const char *title, axp_adapter_v1 *adapter) {
   (void)ctx;
@@ -626,14 +634,16 @@ static void log_line(void *ctx, const char *line, size_t len) {
   fprintf(stderr, "%.*s\n", (int)MIN(len, (size_t)INT_MAX), line);
 }
 
-static void end_process(void) {
+/* `quitting`: the user quits, and the app's process is stopped for that. */
+static void end_process(BOOL quitting) {
   if (!g_process) return;
   for (dispatch_source_t source in g_sources) dispatch_source_cancel(source);
   [g_sources removeAllObjects];
   if (g_blocked) dispatch_source_cancel(g_blocked);
   g_blocked = nil;
-  const int code = axp_atto_app_stop(g_process, 5000);
+  int code = axp_atto_app_stop(g_process, 5000);
   g_process = NULL;
+  if (quitting && code == STOPPED) code = 0;
   if (!g_testing) exit(code < 0 ? 1 : code);
   axp_screen_smoke_ended(&g_screens, code);
   char line[1024];
@@ -644,7 +654,7 @@ static void end_process(void) {
 }
 
 static void run_process(void) {
-  if (g_process && !axp_atto_app_run(g_process)) end_process();
+  if (g_process && !axp_atto_app_run(g_process)) end_process(NO);
 }
 /* The app reads more slowly than the user acts. */
 static void events_waiting(void *ctx, axp_process *process) {
@@ -681,7 +691,7 @@ static void smoke_step(void) {
   if (shot && g_screens.step != before)
     for (AXPWindow *window in g_windows)
       write_screenshot(window, [NSString stringWithFormat:@"%s/%02zu-%@.png", shot, g_screens.step, window->name]);
-  if (status == AXP_SMOKE_FAIL) end_process();
+  if (status == AXP_SMOKE_FAIL) end_process(NO);
 }
 
 static BOOL start_process(void) {
@@ -773,7 +783,7 @@ static BOOL start_process(void) {
 - (void)applicationWillTerminate:(NSNotification *)note {
   (void)note;
 #ifdef AXP_APP_PROCESS
-  end_process();
+  end_process(YES);
 #endif
   if (!g_app) return;
   axp_app *retiring = g_app;

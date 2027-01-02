@@ -82,6 +82,27 @@ static void action_after_removal(void) {
   }
 }
 
+/* The message of an app that stopped must not hide what is on the first rows, also after
+ * the window gets another size. */
+static void stopped_message(void) {
+  AXPWindow *window = make_window(@"Stopped");
+  create_node((__bridge void *)window, 1, AXP_NODE_COLUMN, 0, "", NULL);
+  create_node((__bridge void *)window, 2, AXP_NODE_TEXT, 1, "the first row", NULL);
+  quarantined((__bridge void *)window, AXP_UI_QUOTA);
+  NSView *around = window.contentView, *message = around.subviews.lastObject;
+  check("a stopped app says so", [message isKindOfClass:[NSTextField class]] &&
+                                     [((NSTextField *)message).stringValue hasPrefix:@"This app stopped"]);
+  const CGFloat heights[] = {320, 200, 600};
+  for (int n = 0; n < 3; ++n) {
+    [window setContentSize:NSMakeSize(480, heights[n])];
+    [window layoutIfNeeded];
+    const NSRect at = [message convertRect:message.bounds toView:nil];
+    const NSRect row = [window->views[2] convertRect:window->views[2].bounds toView:nil];
+    check("the message is below the first row", NSHeight(row) > 0 && NSMaxY(at) < NSMinY(row));
+    check("and at the bottom of the window", fabs(NSMinY(at) - 24) < 1);
+  }
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
@@ -91,6 +112,7 @@ int main(void) {
     rebuilt_focus_cases();
     two_windows_cases();
     action_after_removal();
+    stopped_message();
     printf("REBUILT_FOCUS_TEST %s\n", g_failures ? "FAIL" : "PASS");
     exit(g_failures != 0);
   }];

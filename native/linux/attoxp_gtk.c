@@ -697,6 +697,7 @@ static GPtrArray *g_screens; /* the open ones */
 static guint g_watches[2], g_blocked;
 static axp_screen_smoke g_steps;
 static int g_testing;
+#define STOPPED 143 /* the exit code of a process that was asked to stop, see AttoAppHostV1.h */
 
 static gboolean on_close_request(GtkWindow *window, gpointer on) {
   (void)window;
@@ -741,13 +742,15 @@ static void remove_watch(guint *watch) {
   if (*watch) g_source_remove(*watch);
   *watch = 0;
 }
-static void end_process(void) {
+/* `quitting`: the session or the user ends the app, and its process is stopped for that. */
+static void end_process(int quitting) {
   if (!g_process) return;
   remove_watch(&g_watches[0]);
   remove_watch(&g_watches[1]);
   remove_watch(&g_blocked);
-  const int code = axp_atto_app_stop(g_process, 5000);
+  int code = axp_atto_app_stop(g_process, 5000);
   g_process = NULL;
+  if (quitting && code == STOPPED) code = 0;
   g_exit_code = code < 0 ? 1 : code;
   if (g_testing) {
     g_exit_code = axp_screen_smoke_ended(&g_steps, code) == AXP_SMOKE_PASS ? 0 : 1;
@@ -764,7 +767,7 @@ static gboolean on_process(int fd, GIOCondition condition, gpointer unused) {
   (void)fd;
   (void)condition;
   (void)unused;
-  if (g_process && !axp_atto_app_run(g_process)) end_process();
+  if (g_process && !axp_atto_app_run(g_process)) end_process(0);
   return G_SOURCE_CONTINUE;
 }
 static gboolean on_unblocked(int fd, GIOCondition condition, gpointer unused) {
@@ -797,7 +800,7 @@ static gboolean smoke_step(gpointer unused) {
   };
   if (!g_process) return G_SOURCE_REMOVE;
   if (axp_screen_smoke_tick(&g_steps, &driver) != AXP_SMOKE_FAIL) return G_SOURCE_CONTINUE;
-  end_process();
+  end_process(0);
   return G_SOURCE_REMOVE;
 }
 
@@ -865,7 +868,7 @@ int main(int argc, char **argv) {
   g_signal_connect(application, "activate", G_CALLBACK(activate), NULL);
   const int status = g_application_run(G_APPLICATION(application), argc, argv);
 #ifdef AXP_APP_PROCESS
-  end_process(); /* if the session ended first */
+  end_process(1); /* if the session ended first */
 #endif
   if (g_app) {
     axp_app *retiring = g_app;
