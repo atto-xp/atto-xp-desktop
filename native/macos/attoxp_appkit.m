@@ -15,11 +15,19 @@
 static axp_app *g_app;
 static axp_drain_epoch g_epoch = AXP_DRAIN_EPOCH_INIT;
 
+/* Counts from the top, so a short view isn't at the bottom of the window. */
+@interface AXPContent : NSView
+@end
+@implementation AXPContent
+- (BOOL)isFlipped { return YES; }
+@end
+
 @class AXPField;
 @interface AXPWindow : NSWindow {
  @public
   axp_app *app; /* NULL once the app is closed */
   NSString *name; /* of the screen */
+  NSView *content; /* inside a scroll view, because a view can be longer than the window */
   NSView *views[AXP_UI_MAX_NODES + 1u];
   /* A removed field that the user is typing in. If the same commit creates it again, this
    * view is used again: a new one would lose the focus, the cursor and any word the input
@@ -321,13 +329,14 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
   }
   window->views[id] = view;
   if (parent == 0) {
-    NSView *content = window.contentView;
+    NSView *content = window->content;
     view.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:view];
     [NSLayoutConstraint activateConstraints:@[
       [view.topAnchor constraintEqualToAnchor:content.topAnchor constant:24],
       [view.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:24],
       [view.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-24],
+      [view.bottomAnchor constraintLessThanOrEqualToAnchor:content.bottomAnchor constant:-24],
     ]];
   } else {
     /* addArrangedSubview alone takes a parked field out of the window first. */
@@ -354,7 +363,7 @@ static axp_ui_result remove_node(void *ctx, uint32_t id) {
   if (view && view == focused_field(window)) {
     /* Moving it inside the window keeps it focused, also if its parent goes. */
     window->parked = (AXPField *)view;
-    [window.contentView addSubview:view];
+    [window->content addSubview:view];
   } else {
     [view removeFromSuperview];
   }
@@ -387,6 +396,27 @@ static AXPWindow *make_window(NSString *title) {
   window.title = title;
   window.delegate = g_target;
   window.releasedWhenClosed = NO;
+  NSScrollView *scroll = [[NSScrollView alloc] init];
+  scroll.hasVerticalScroller = YES;
+  scroll.hasHorizontalScroller = YES;
+  scroll.autohidesScrollers = YES;
+  scroll.drawsBackground = NO;
+  NSView *content = [[AXPContent alloc] init];
+  content.translatesAutoresizingMaskIntoConstraints = NO;
+  scroll.documentView = content;
+  window.contentView = scroll;
+  window->content = content;
+  /* As big as the window, or bigger if the view needs it. */
+  NSLayoutConstraint *width = [content.widthAnchor constraintEqualToAnchor:scroll.contentView.widthAnchor];
+  NSLayoutConstraint *height = [content.heightAnchor constraintEqualToAnchor:scroll.contentView.heightAnchor];
+  width.priority = height.priority = NSLayoutPriorityDefaultLow;
+  [NSLayoutConstraint activateConstraints:@[
+    [content.topAnchor constraintEqualToAnchor:scroll.contentView.topAnchor],
+    [content.leadingAnchor constraintEqualToAnchor:scroll.contentView.leadingAnchor],
+    [content.widthAnchor constraintGreaterThanOrEqualToAnchor:scroll.contentView.widthAnchor],
+    [content.heightAnchor constraintGreaterThanOrEqualToAnchor:scroll.contentView.heightAnchor],
+    width, height,
+  ]];
   return window;
 }
 

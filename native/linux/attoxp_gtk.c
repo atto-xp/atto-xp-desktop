@@ -653,7 +653,9 @@ static axp_adapter_v1 make_window(GtkApplication *application, screen *on, const
   gtk_widget_set_margin_start(on->panel, 24);
   gtk_widget_set_margin_end(on->panel, 24);
   gtk_widget_set_margin_bottom(on->panel, 24);
-  gtk_window_set_child(on->window, on->panel);
+  GtkWidget *scroll = gtk_scrolled_window_new(); /* a view can be longer than the window */
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), on->panel);
+  gtk_window_set_child(on->window, scroll);
   return (axp_adapter_v1){
       sizeof(axp_adapter_v1), 0, on, is_ui, post_drain, create_node, set_text, remove_node, committed, quarantined,
   };
