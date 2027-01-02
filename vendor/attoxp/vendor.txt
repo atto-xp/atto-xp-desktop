@@ -17,6 +17,10 @@ atto-xp-runtime native/attoxp_process.c
 atto-xp-runtime include/attoxp_screen_smoke.h
 atto-xp-runtime include/attoxp_atto_app.h
 atto-xp-runtime include/attoxp_process.h
+atto-xp-runtime include/attoxp_rules.h
+atto-xp-runtime include/atto/atto_rt.h
+atto-xp-runtime include/atto/slider_rule.atto.h
+atto-xp-runtime include/atto/slider_rule.c
 atto-xp-examples guest/counter.ll
 atto-xp-examples guest/counter.provenance.json
 atto-xp-examples guest/navigation.ll

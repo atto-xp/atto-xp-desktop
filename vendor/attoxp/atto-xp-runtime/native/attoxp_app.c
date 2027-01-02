@@ -4,6 +4,7 @@
 #include "../include/attoxp_app.h"
 #include "../include/attoxp_handle_table.h"
 #include "../include/attoxp_cond.h"
+#include "../include/attoxp_rules.h"
 #include "attoxp_wire_v1.h"
 #include <stdlib.h>
 #include <string.h>
@@ -232,7 +233,7 @@ static axp_ui_result admit_press(const axp_app *a, axp_handle token, const event
   const int is_pick = in->kind == EVENT_PICK;
   if (is_slider != is_pick) return AXP_UI_BAD_ARGUMENT;
   /* The guest may have narrowed the range while the user was dragging. */
-  if (is_pick && (in->value < range->min || in->value > range->max)) return AXP_UI_STALE;
+  if (is_pick && !atto_attoxp_slider_rule_accepts(in->value, range->min, range->max)) return AXP_UI_STALE;
   return AXP_UI_QUEUED;
 }
 
@@ -1052,11 +1053,15 @@ static axp_ui_result run_event(axp_app *a, uint32_t id, const event_input *in) {
   if (action == 0) return AXP_UI_OK;
   if (n->kind == AXP_NODE_FIELD) action += AXP_FIELD_ENTER;
   if (n->kind == AXP_NODE_SLIDER) {
-    if (in->value < n->slider.min || in->value > n->slider.max) {
+    if (!atto_attoxp_slider_rule_accepts(in->value, n->slider.min, n->slider.max)) {
       ++a->stale_presses;
       return AXP_UI_OK;
     }
-    action += in->value - n->slider.min; /* cannot overflow: axp_wire_validate */
+    /* axp_wire_validate refuses a slider whose actions do not fit. */
+    if (!axp_rule_slider_action(action, in->value, n->slider.min, &action)) {
+      quarantine(a, AXP_UI_BAD_ARGUMENT);
+      return AXP_UI_QUARANTINED;
+    }
   }
   a->state = a->guest.update(a->state, action);
   return render(a);
