@@ -11,22 +11,51 @@
 #include "attoxp_smoke.h"
 #include "attoxp_wire_v1.h"
 #include "../shared/attoxp_drain_epoch.h"
+#ifdef AXP_APP_PROCESS
+#include <glib-unix.h>
+#include "attoxp_atto_app.h"
+#include "attoxp_screen_smoke.h"
+#endif
 
+/* One window, and the adapter's ctx. An app with a guest has one. An app that is an Atto
+ * process (AXP_APP_PROCESS) has one for each screen it opens, and g_app and g_screen are
+ * not used then. */
+typedef struct screen {
+  axp_app *app; /* NULL once the app is closed */
+  GtkWindow *window;
+  GtkWidget *panel;
+  GtkWidget *views[AXP_UI_MAX_NODES + 1u]; /* NULL for containers */
+  uint32_t kinds[AXP_UI_MAX_NODES + 1u], parents[AXP_UI_MAX_NODES + 1u];
+  /* A removed field that the user is typing in. If the same commit creates it again,
+   * this widget is used again: a new one would lose the focus, the cursor and any word
+   * the input method has not finished. */
+  GtkWidget *parked;
+  char *name;
+} screen;
 static axp_app *g_app;
 static axp_drain_epoch g_epoch = AXP_DRAIN_EPOCH_INIT;
-static GtkWidget *g_views[AXP_UI_MAX_NODES + 1u]; /* NULL for containers */
-static uint32_t g_kinds[AXP_UI_MAX_NODES + 1u], g_parents[AXP_UI_MAX_NODES + 1u];
-static GtkWidget *g_panel;
-/* A removed field that the user is typing in. If the same commit creates it again,
- * this widget is used again: a new one would lose the focus, the cursor and any word
- * the input method has not finished. */
-static GtkWidget *g_parked;
-static GtkWindow *g_window;
+static screen g_screen;
 static pthread_t g_ui_thread;
+#ifndef AXP_APP_PROCESS
 static axp_smoke g_smoke;
+#endif
 static int g_exit_code;
 
 #define GAP 12
+
+/* The screen that a control or its panel is on. Every control is a child of the panel, and
+ * is destroyed before its screen. */
+static screen *screen_around(GtkWidget *view) {
+  for (; view; view = gtk_widget_get_parent(view)) {
+    screen *s = g_object_get_data(G_OBJECT(view), "axp-screen");
+    if (s) return s;
+  }
+  return NULL;
+}
+static axp_app *app_around(gpointer view) {
+  const screen *s = screen_around(view);
+  return s ? s->app : NULL;
+}
 
 static int is_ui(void *ctx) { (void)ctx; return pthread_equal(pthread_self(), g_ui_thread); }
 
@@ -91,9 +120,10 @@ static void replace_field_text(GtkWidget *view, const char *text, int cursor) {
  * waits until the word is finished. */
 static void report_field(GtkWidget *view) {
   field_state *s = field_of(view);
-  if (!g_app || s->replacing) return;
+  axp_app *app = app_around(view);
+  if (!app || s->replacing) return;
   char *text = field_text(view);
-  s->unsent = axp_app_edit(g_app, s->token, s->revision, text, strlen(text)) == AXP_UI_QUOTA;
+  s->unsent = axp_app_edit(app, s->token, s->revision, text, strlen(text)) == AXP_UI_QUOTA;
   g_free(text);
 }
 
@@ -126,9 +156,10 @@ static void finish_field(GtkWidget *view) {
 }
 
 /* Before any press, which must see the text the user sees. */
-static void finish_typing(void) {
-  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
-    if (field_of(g_views[id])) finish_field(g_views[id]);
+static void finish_typing(gpointer pressed) {
+  const screen *on = screen_around(pressed);
+  for (uint32_t id = 1; on && id <= AXP_UI_MAX_NODES; ++id)
+    if (field_of(on->views[id])) finish_field(on->views[id]);
 }
 
 static int show_field(GtkWidget *view, const char *text) {
@@ -204,49 +235,50 @@ static void on_field_enter(GtkEntry *entry, gpointer data) {
   field_state *s = field_of(GTK_WIDGET(entry));
   const int composing = *s->preedit != 0; /* then this Enter only ends the word */
   finish_field(GTK_WIDGET(entry));
-  if (!composing && g_app) axp_app_press(g_app, s->token);
+  axp_app *app = app_around(entry);
+  if (!composing && app) axp_app_press(app, s->token);
 }
 
 static int has_focus(GtkWidget *view) {
-  GtkWidget *focus = gtk_window_get_focus(g_window);
+  GtkWidget *focus = gtk_window_get_focus(screen_around(view)->window);
   return focus && gtk_widget_is_ancestor(focus, view);
 }
 
-static void discard_parked(void) {
-  GtkWidget *view = g_parked;
-  g_parked = NULL;
+static void discard_parked(screen *on) {
+  GtkWidget *view = on->parked;
+  on->parked = NULL;
   if (view) gtk_widget_unparent(view);
 }
 
 /* Layout. Children get their natural size along the container and its full size across
  * it, as in a GtkBox. */
-static int measure_node(uint32_t id, GtkOrientation side) {
+static int measure_node(const screen *on, uint32_t id, GtkOrientation side) {
   int min, size = 0, gap = 0;
-  if (g_views[id]) {
-    gtk_widget_measure(g_views[id], side, -1, &min, &size, NULL, NULL);
+  if (on->views[id]) {
+    gtk_widget_measure(on->views[id], side, -1, &min, &size, NULL, NULL);
     return size;
   }
-  const int along = (g_kinds[id] == AXP_NODE_COLUMN) == (side == GTK_ORIENTATION_VERTICAL);
+  const int along = (on->kinds[id] == AXP_NODE_COLUMN) == (side == GTK_ORIENTATION_VERTICAL);
   for (uint32_t child = 1; child <= AXP_UI_MAX_NODES; ++child) {
-    if (!g_kinds[child] || g_parents[child] != id) continue;
-    const int next = measure_node(child, side);
+    if (!on->kinds[child] || on->parents[child] != id) continue;
+    const int next = measure_node(on, child, side);
     size = along ? size + gap + next : MAX(size, next);
     gap = GAP;
   }
   return size;
 }
 
-static void place_node(uint32_t id, int x, int y, int width, int height) {
-  if (g_views[id]) {
-    if (gtk_widget_get_direction(g_panel) == GTK_TEXT_DIR_RTL) x = gtk_widget_get_width(g_panel) - x - width;
-    gtk_widget_size_allocate(g_views[id], &(GtkAllocation){x, y, width, height}, -1);
+static void place_node(const screen *on, uint32_t id, int x, int y, int width, int height) {
+  if (on->views[id]) {
+    if (gtk_widget_get_direction(on->panel) == GTK_TEXT_DIR_RTL) x = gtk_widget_get_width(on->panel) - x - width;
+    gtk_widget_size_allocate(on->views[id], &(GtkAllocation){x, y, width, height}, -1);
     return;
   }
-  const int column = g_kinds[id] == AXP_NODE_COLUMN;
+  const int column = on->kinds[id] == AXP_NODE_COLUMN;
   for (uint32_t child = 1; child <= AXP_UI_MAX_NODES; ++child) {
-    if (!g_kinds[child] || g_parents[child] != id) continue;
-    const int size = measure_node(child, column ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
-    place_node(child, x, y, column ? width : size, column ? size : height);
+    if (!on->kinds[child] || on->parents[child] != id) continue;
+    const int size = measure_node(on, child, column ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
+    place_node(on, child, x, y, column ? width : size, column ? size : height);
     if (column) y += size + GAP;
     else x += size + GAP;
   }
@@ -254,22 +286,21 @@ static void place_node(uint32_t id, int x, int y, int width, int height) {
 
 static void measure_panel(GtkWidget *panel, GtkOrientation side, int for_size, int *min, int *natural,
                           int *min_baseline, int *natural_baseline) {
-  (void)panel;
+  const screen *on = screen_around(panel);
   (void)for_size;
   *min_baseline = *natural_baseline = -1;
-  *min = *natural = g_kinds[1] ? measure_node(1, side) : 0;
+  *min = *natural = on->kinds[1] ? measure_node(on, 1, side) : 0;
 }
 
 static void allocate_panel(GtkWidget *panel, int width, int height, int baseline) {
-  (void)panel;
+  const screen *on = screen_around(panel);
   (void)baseline;
-  if (g_kinds[1]) place_node(1, 0, 0, width, height);
+  if (on->kinds[1]) place_node(on, 1, 0, 0, width, height);
 }
 
 static void on_clicked(GtkButton *button, gpointer data) {
-  (void)button;
-  finish_typing();
-  axp_app_press(g_app, *(const axp_ui_handle_v1 *)data);
+  finish_typing(button);
+  axp_app_press(app_around(button), *(const axp_ui_handle_v1 *)data);
 }
 
 static gboolean on_state_set(GtkSwitch *view, gboolean on, gpointer data);
@@ -288,9 +319,9 @@ static int show_switch(GtkSwitch *view, const char *text) {
  * switch back and let the guest decide. */
 static gboolean on_state_set(GtkSwitch *view, gboolean on, gpointer data) {
   (void)on;
-  finish_typing();
+  finish_typing(view);
   show_switch(view, gtk_switch_get_state(view) ? "1" : "0");
-  axp_app_press(g_app, *(const axp_ui_handle_v1 *)data);
+  axp_app_press(app_around(view), *(const axp_ui_handle_v1 *)data);
   return TRUE;
 }
 
@@ -320,8 +351,8 @@ static void slider_picked(GtkWidget *view, double offset) {
   const int64_t picked = s->guest.min + steps;
   gtk_range_set_value(GTK_RANGE(view), (double)(s->guest.value - s->guest.min));
   if (picked == s->guest.value) return;
-  finish_typing();
-  axp_app_press_slider(g_app, s->token, picked);
+  finish_typing(view);
+  axp_app_press_slider(app_around(view), s->token, picked);
 }
 
 /* Only user input emits change-value. During a drag let the thumb follow. */
@@ -362,7 +393,7 @@ static gboolean on_slider_event(GtkEventControllerLegacy *controller, GdkEvent *
 
 static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t parent,
                                  const char *text, const axp_ui_handle_v1 *token) {
-  (void)ctx;
+  screen *on = ctx;
   GtkWidget *view = NULL;
   switch (kind) {
     case AXP_NODE_COLUMN:
@@ -411,10 +442,10 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
       break;
     }
     case AXP_NODE_FIELD: {
-      const int64_t field = axp_app_field(g_app, *token);
-      if (g_parked && field_of(g_parked)->field == field) {
-        view = g_parked;
-        g_parked = NULL;
+      const int64_t field = axp_app_field(on->app, *token);
+      if (on->parked && field_of(on->parked)->field == field) {
+        view = on->parked;
+        on->parked = NULL;
       } else {
         view = gtk_entry_new();
         gtk_widget_set_size_request(view, 240, -1);
@@ -437,23 +468,23 @@ static axp_ui_result create_node(void *ctx, uint32_t id, uint32_t kind, uint32_t
     default:
       return AXP_UI_UNSUPPORTED;
   }
-  g_kinds[id] = kind;
-  g_parents[id] = parent;
-  g_views[id] = view;
+  on->kinds[id] = kind;
+  on->parents[id] = parent;
+  on->views[id] = view;
   if (view) {
     /* The order of the panel's children is the order for the Tab key and screen readers. */
     uint32_t before = id - 1;
-    while (before && !g_views[before]) --before;
-    gtk_widget_insert_after(view, g_panel, g_views[before]);
+    while (before && !on->views[before]) --before;
+    gtk_widget_insert_after(view, on->panel, on->views[before]);
   }
-  gtk_widget_queue_resize(g_panel);
+  gtk_widget_queue_resize(on->panel);
   return AXP_UI_OK;
 }
 
 
 static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
-  (void)ctx;
-  GtkWidget *view = g_views[id];
+  screen *on = ctx;
+  GtkWidget *view = on->views[id];
   if (GTK_IS_SWITCH(view)) return show_switch(GTK_SWITCH(view), text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   if (GTK_IS_SCALE(view)) return show_slider(view, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
   if (field_of(view)) return show_field(view, text) ? AXP_UI_OK : AXP_UI_BAD_ARGUMENT;
@@ -464,60 +495,62 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
 }
 
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
-  (void)ctx;
-  GtkWidget *view = g_views[id];
-  g_views[id] = NULL;
-  g_kinds[id] = 0;
-  if (field_of(view) && has_focus(view)) g_parked = view;
+  screen *on = ctx;
+  GtkWidget *view = on->views[id];
+  on->views[id] = NULL;
+  on->kinds[id] = 0;
+  if (field_of(view) && has_focus(view)) on->parked = view;
   else if (view) gtk_widget_unparent(view);
-  gtk_widget_queue_resize(g_panel);
+  gtk_widget_queue_resize(on->panel);
   return AXP_UI_OK;
 }
 
 static void committed(void *ctx, uint64_t revision) {
-  (void)ctx;
+  screen *on = ctx;
   (void)revision;
-  discard_parked();
+  discard_parked(on);
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
-    if (field_of(g_views[id]) && field_of(g_views[id])->unsent) report_field(g_views[id]);
+    if (field_of(on->views[id]) && field_of(on->views[id])->unsent) report_field(on->views[id]);
 }
 
 static void quarantined(void *ctx, axp_ui_result why) {
-  (void)ctx;
-  discard_parked();
+  screen *on = ctx;
+  discard_parked(on);
   char message[64];
   snprintf(message, sizeof message, "This app stopped (error %d).", why);
-  gtk_window_set_child(g_window, gtk_label_new(message));
+  gtk_window_set_child(on->window, gtk_label_new(message));
+  on->panel = NULL; /* gone, with every control */
+  memset(on->views, 0, sizeof on->views);
 }
 
 static int smoke_press(void *ctx, uint32_t node) {
-  (void)ctx;
-  if (node > AXP_UI_MAX_NODES || !g_views[node]) return 0;
-  if (GTK_IS_SWITCH(g_views[node])) {
+  const screen *on = ctx;
+  if (node > AXP_UI_MAX_NODES || !on->views[node]) return 0;
+  if (GTK_IS_SWITCH(on->views[node])) {
     /* The property change a pointer toggle ends in; it emits state-set. */
-    GtkSwitch *view = GTK_SWITCH(g_views[node]);
+    GtkSwitch *view = GTK_SWITCH(on->views[node]);
     gtk_switch_set_active(view, !gtk_switch_get_active(view));
     return 1;
   }
-  if (field_of(g_views[node])) {
+  if (field_of(on->views[node])) {
     /* What the Enter key is bound to. */
-    if (!has_focus(g_views[node])) return 0;
-    g_signal_emit_by_name(gtk_editable_get_delegate(GTK_EDITABLE(g_views[node])), "activate");
+    if (!has_focus(on->views[node])) return 0;
+    g_signal_emit_by_name(gtk_editable_get_delegate(GTK_EDITABLE(on->views[node])), "activate");
     return 1;
   }
-  if (!GTK_IS_BUTTON(g_views[node])) return 0;
+  if (!GTK_IS_BUTTON(on->views[node])) return 0;
   /* Emits the same signal a pointer click ends in. */
-  g_signal_emit_by_name(g_views[node], "clicked");
+  g_signal_emit_by_name(on->views[node], "clicked");
   return 1;
 }
 
 static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
-  (void)ctx;
-  if (node > AXP_UI_MAX_NODES || !g_views[node] || !GTK_IS_SCALE(g_views[node])) return 0;
+  const screen *on = ctx;
+  if (node > AXP_UI_MAX_NODES || !on->views[node] || !GTK_IS_SCALE(on->views[node])) return 0;
   /* The signal a keyboard or scroll wheel change ends in. */
   gboolean handled = FALSE;
-  g_signal_emit_by_name(g_views[node], "change-value", GTK_SCROLL_JUMP,
-                        (double)(value - slider_of(g_views[node])->guest.min), &handled);
+  g_signal_emit_by_name(on->views[node], "change-value", GTK_SCROLL_JUMP,
+                        (double)(value - slider_of(on->views[node])->guest.min), &handled);
   return handled;
 }
 
@@ -526,11 +559,11 @@ static int smoke_pick(void *ctx, uint32_t node, int64_t value) {
  * unfinished word and stays that way until the next call, so a field that was rebuilt
  * in between must still be composing. */
 static int smoke_type(void *ctx, uint32_t node, const char *wanted) {
-  (void)ctx;
+  const screen *on = ctx;
   static int64_t typing_in;
   static int composing;
-  if (node > AXP_UI_MAX_NODES || !field_of(g_views[node])) return 0;
-  GtkWidget *view = g_views[node];
+  if (node > AXP_UI_MAX_NODES || !field_of(on->views[node])) return 0;
+  GtkWidget *view = on->views[node];
   field_state *s = field_of(view);
   GtkEditable *key = gtk_editable_get_delegate(GTK_EDITABLE(view));
   char *text = field_text(view);
@@ -563,38 +596,39 @@ static int smoke_type(void *ctx, uint32_t node, const char *wanted) {
 }
 
 static int smoke_read(void *ctx, uint32_t node, char *out, size_t capacity) {
-  (void)ctx;
-  if (node > AXP_UI_MAX_NODES || !g_views[node]) return 0;
+  const screen *on = ctx;
+  if (node > AXP_UI_MAX_NODES || !on->views[node]) return 0;
   const char *text = NULL;
-  if (field_of(g_views[node])) {
-    char *typed = field_text(g_views[node]);
+  if (field_of(on->views[node])) {
+    char *typed = field_text(on->views[node]);
     const int fits = strlen(typed) < capacity;
     if (fits) strcpy(out, typed);
     g_free(typed);
     return fits;
   }
-  if (GTK_IS_SCALE(g_views[node])) {
-    GtkRange *range = GTK_RANGE(g_views[node]);
-    const long long min = slider_of(g_views[node])->guest.min;
+  if (GTK_IS_SCALE(on->views[node])) {
+    GtkRange *range = GTK_RANGE(on->views[node]);
+    const long long min = slider_of(on->views[node])->guest.min;
     const int n = snprintf(out, capacity, "%lld %lld %lld", min + (long long)(gtk_range_get_value(range) + 0.5), min,
                            min + (long long)gtk_adjustment_get_upper(gtk_range_get_adjustment(range)));
     return n > 0 && (size_t)n < capacity;
   }
-  if (GTK_IS_SWITCH(g_views[node])) text = gtk_switch_get_active(GTK_SWITCH(g_views[node])) ? "1" : "0";
-  else if (GTK_IS_BUTTON(g_views[node])) text = gtk_button_get_label(GTK_BUTTON(g_views[node]));
-  else if (GTK_IS_LABEL(g_views[node])) text = gtk_label_get_text(GTK_LABEL(g_views[node]));
+  if (GTK_IS_SWITCH(on->views[node])) text = gtk_switch_get_active(GTK_SWITCH(on->views[node])) ? "1" : "0";
+  else if (GTK_IS_BUTTON(on->views[node])) text = gtk_button_get_label(GTK_BUTTON(on->views[node]));
+  else if (GTK_IS_LABEL(on->views[node])) text = gtk_label_get_text(GTK_LABEL(on->views[node]));
   if (!text || strlen(text) >= capacity) return 0;
   strcpy(out, text);
   return 1;
 }
 
 static int smoke_ready(void *ctx) {
-  (void)ctx;
-  return g_kinds[1] && gtk_widget_get_mapped(g_panel);
+  const screen *on = ctx;
+  return on->panel && on->kinds[1] && gtk_widget_get_mapped(on->panel);
 }
 
+#ifndef AXP_APP_PROCESS
 static gboolean smoke_tick(gpointer data) {
-  static const axp_smoke_driver driver = {NULL, smoke_press, smoke_read, smoke_ready, smoke_pick, smoke_type};
+  static const axp_smoke_driver driver = {&g_screen, smoke_press, smoke_read, smoke_ready, smoke_pick, smoke_type};
   const axp_smoke_status status = axp_smoke_tick(&g_smoke, g_app, &driver);
   if (status == AXP_SMOKE_RUNNING) return G_SOURCE_CONTINUE;
   char line[512];
@@ -605,37 +639,184 @@ static gboolean smoke_tick(gpointer data) {
   g_application_quit(G_APPLICATION(data));
   return G_SOURCE_REMOVE;
 }
+#endif
+
+/* An empty window, and the adapter that draws on it. */
+static axp_adapter_v1 make_window(GtkApplication *application, screen *on, const char *title) {
+  on->window = GTK_WINDOW(gtk_application_window_new(application));
+  gtk_window_set_title(on->window, title);
+  gtk_window_set_default_size(on->window, 480, 320);
+  on->panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  g_object_set_data(G_OBJECT(on->panel), "axp-screen", on);
+  gtk_widget_set_layout_manager(on->panel, gtk_custom_layout_new(NULL, measure_panel, allocate_panel));
+  gtk_widget_set_margin_top(on->panel, 24);
+  gtk_widget_set_margin_start(on->panel, 24);
+  gtk_widget_set_margin_end(on->panel, 24);
+  gtk_widget_set_margin_bottom(on->panel, 24);
+  gtk_window_set_child(on->window, on->panel);
+  return (axp_adapter_v1){
+      sizeof(axp_adapter_v1), 0, on, is_ui, post_drain, create_node, set_text, remove_node, committed, quarantined,
+  };
+}
+
+#ifdef AXP_APP_PROCESS
+/* ---- an app that is an Atto process ---- */
+static axp_atto_app *g_process;
+static GtkApplication *g_application;
+static GPtrArray *g_screens; /* the open ones */
+static guint g_watches[2], g_blocked;
+static axp_screen_smoke g_steps;
+static int g_testing;
+
+static gboolean on_close_request(GtkWindow *window, gpointer on) {
+  (void)window;
+  if (g_process) axp_process_close_screen(axp_atto_app_process(g_process), on);
+  return TRUE; /* close_screen has closed it */
+}
+static axp_ui_result open_screen(void *ctx, const char *name, const char *title, axp_adapter_v1 *adapter) {
+  (void)ctx;
+  screen *on = g_new0(screen, 1);
+  on->name = g_strdup(name);
+  *adapter = make_window(g_application, on, title);
+  g_signal_connect(on->window, "close-request", G_CALLBACK(on_close_request), on);
+  g_ptr_array_add(g_screens, on);
+  return AXP_UI_OK;
+}
+static void opened(void *ctx, void *on, axp_app *app) {
+  (void)ctx;
+  ((screen *)on)->app = app;
+  gtk_window_present(((screen *)on)->window);
+}
+static void focus_screen(void *ctx, void *on) {
+  (void)ctx;
+  gtk_window_present(((screen *)on)->window);
+}
+static void close_screen(void *ctx, void *closed) {
+  (void)ctx;
+  screen *on = closed;
+  on->app = NULL;
+  /* A widget that lives a little longer finds no screen. */
+  if (on->panel) g_object_set_data(G_OBJECT(on->panel), "axp-screen", NULL);
+  gtk_window_destroy(on->window);
+  g_ptr_array_remove(g_screens, on);
+  g_free(on->name);
+  g_free(on);
+}
+static void log_line(void *ctx, const char *line, size_t len) {
+  (void)ctx;
+  fprintf(stderr, "%.*s\n", (int)MIN(len, (size_t)G_MAXINT), line);
+}
+
+static void remove_watch(guint *watch) {
+  if (*watch) g_source_remove(*watch);
+  *watch = 0;
+}
+static void end_process(void) {
+  if (!g_process) return;
+  remove_watch(&g_watches[0]);
+  remove_watch(&g_watches[1]);
+  remove_watch(&g_blocked);
+  const int code = axp_atto_app_stop(g_process, 5000);
+  g_process = NULL;
+  g_exit_code = code < 0 ? 1 : code;
+  if (g_testing) {
+    g_exit_code = axp_screen_smoke_ended(&g_steps, code) == AXP_SMOKE_PASS ? 0 : 1;
+    char line[1024];
+    axp_screen_smoke_report(&g_steps, "linux", line, sizeof line);
+    puts(line);
+    fflush(stdout);
+  }
+  if (code < 0) exit(1); /* its threads still run */
+  g_application_quit(G_APPLICATION(g_application));
+}
+
+static gboolean on_process(int fd, GIOCondition condition, gpointer unused) {
+  (void)fd;
+  (void)condition;
+  (void)unused;
+  if (g_process && !axp_atto_app_run(g_process)) end_process();
+  return G_SOURCE_CONTINUE;
+}
+static gboolean on_unblocked(int fd, GIOCondition condition, gpointer unused) {
+  g_blocked = 0; /* end_process must not remove a source that removes itself */
+  on_process(fd, condition, unused);
+  return G_SOURCE_REMOVE;
+}
+/* The app reads more slowly than the user acts. */
+static void events_waiting(void *ctx, axp_process *process) {
+  (void)ctx;
+  (void)process;
+  const int fd = g_process ? axp_atto_app_blocked_input(g_process) : -1;
+  if (fd >= 0 && !g_blocked) g_blocked = g_unix_fd_add(fd, G_IO_OUT | G_IO_ERR | G_IO_HUP, on_unblocked, NULL);
+}
+
+static void *smoke_screen(void *ctx, const char *name) {
+  (void)ctx;
+  for (guint i = 0; i < g_screens->len; ++i)
+    if (strcmp(((screen *)g_screens->pdata[i])->name, name) == 0) return g_screens->pdata[i];
+  return NULL;
+}
+static void smoke_close(void *ctx, void *on) {
+  (void)ctx;
+  gtk_window_close(((screen *)on)->window);
+}
+static gboolean smoke_step(gpointer unused) {
+  (void)unused;
+  static const axp_screen_driver driver = {
+      {NULL, smoke_press, smoke_read, smoke_ready, smoke_pick, smoke_type}, NULL, smoke_screen, smoke_close,
+  };
+  if (!g_process) return G_SOURCE_REMOVE;
+  if (axp_screen_smoke_tick(&g_steps, &driver) != AXP_SMOKE_FAIL) return G_SOURCE_CONTINUE;
+  end_process();
+  return G_SOURCE_REMOVE;
+}
+
+static int start_process(GtkApplication *application) {
+  g_application = application;
+  g_screens = g_ptr_array_new();
+  g_application_hold(G_APPLICATION(application)); /* the app decides when it ends */
+  const axp_process_host_v1 host = {
+      sizeof host, 0, NULL, open_screen, opened, focus_screen, close_screen, log_line, events_waiting,
+  };
+  if (axp_atto_app_start(&host, 0, NULL, &g_process) != AXP_UI_OK) return 0;
+  const GIOCondition readable = G_IO_IN | G_IO_ERR | G_IO_HUP;
+  g_watches[0] = g_unix_fd_add(axp_atto_app_output(g_process), readable, on_process, NULL);
+  g_watches[1] = g_unix_fd_add(axp_atto_app_errors(g_process), readable, on_process, NULL);
+  g_testing = getenv("AXP_SMOKE") != NULL;
+  if (g_testing) {
+    axp_screen_smoke_begin(&g_steps, axp_screen_smoke_linked());
+    g_timeout_add(20, smoke_step, NULL);
+  }
+  return 1;
+}
 
 static void activate(GtkApplication *application, gpointer unused) {
   (void)unused;
   g_ui_thread = pthread_self();
-  g_window = GTK_WINDOW(gtk_application_window_new(application));
-  gtk_window_set_title(g_window, "AttoXP");
-  gtk_window_set_default_size(g_window, 480, 320);
-  g_panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-  gtk_widget_set_layout_manager(g_panel, gtk_custom_layout_new(NULL, measure_panel, allocate_panel));
-  gtk_widget_set_margin_top(g_panel, 24);
-  gtk_widget_set_margin_start(g_panel, 24);
-  gtk_widget_set_margin_end(g_panel, 24);
-  gtk_widget_set_margin_bottom(g_panel, 24);
-  gtk_window_set_child(g_window, g_panel);
-  const axp_adapter_v1 adapter = {
-      sizeof adapter, 0, NULL, is_ui, post_drain, create_node, set_text, remove_node, committed, quarantined,
-  };
+  if (start_process(application)) return;
+  g_exit_code = 1;
+  g_application_quit(G_APPLICATION(application));
+}
+#else
+static void activate(GtkApplication *application, gpointer unused) {
+  (void)unused;
+  g_ui_thread = pthread_self();
+  const axp_adapter_v1 adapter = make_window(application, &g_screen, "AttoXP");
   const axp_ui_result created = axp_app_create(axp_guest_linked(), &adapter, &g_app);
   axp_ui_result started = created;
   if (created == AXP_UI_OK) {
+    g_screen.app = g_app;
     started = axp_drain_bind(&g_epoch, (uintptr_t)g_app)
                   ? axp_app_start(g_app) : AXP_UI_BAD_ARGUMENT;
     if (started != AXP_UI_OK) {
       axp_app *retiring = g_app;
-      g_app = NULL;
+      g_app = g_screen.app = NULL;
       axp_drain_retire(&g_epoch, (uintptr_t)retiring);
       axp_app_close(retiring);
       axp_app_destroy(retiring);
     }
   }
-  gtk_window_present(g_window);
+  gtk_window_present(g_screen.window);
   if (started != AXP_UI_OK) {
     fprintf(stderr, "AXP_SMOKE FAIL start status=%d\n", started);
     g_exit_code = 1;
@@ -647,14 +828,18 @@ static void activate(GtkApplication *application, gpointer unused) {
     g_timeout_add(20, smoke_tick, application);
   }
 }
+#endif
 
 int main(int argc, char **argv) {
   GtkApplication *application = gtk_application_new("org.attoxp.desktop", G_APPLICATION_NON_UNIQUE);
   g_signal_connect(application, "activate", G_CALLBACK(activate), NULL);
   const int status = g_application_run(G_APPLICATION(application), argc, argv);
+#ifdef AXP_APP_PROCESS
+  end_process(); /* if the session ended first */
+#endif
   if (g_app) {
     axp_app *retiring = g_app;
-    g_app = NULL;
+    g_app = g_screen.app = NULL;
     axp_drain_retire(&g_epoch, (uintptr_t)retiring);
     axp_app_close(retiring);
     axp_app_destroy(retiring);
