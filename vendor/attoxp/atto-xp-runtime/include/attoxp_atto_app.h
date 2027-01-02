@@ -18,7 +18,12 @@ typedef struct axp_atto_app axp_atto_app;
 axp_ui_result axp_atto_app_start(const axp_process_host_v1 *host, int argc,
                                  const char *const *argv, axp_atto_app **out);
 /* The same, for an app that keeps data. `folder` is an absolute path, and is made if it
- * doesn't exist. The app reads and writes files there with std.fs, and nowhere else. */
+ * doesn't exist. The app reads and writes files there with std.fs, and nowhere else.
+ *
+ * Only one copy of the app has the folder at a time, until axp_atto_app_stop or the end of the
+ * program. The app starts without a folder if another copy has it, or if it can't be made or
+ * read, or is NULL. std.fs then refuses each file with permission_denied, which the app should
+ * tell the user, and host->log gets the reason. */
 axp_ui_result axp_atto_app_start_with_data(const axp_process_host_v1 *host, const char *folder,
                                            axp_atto_app **out);
 /* Watch these in the UI loop and call axp_atto_app_run when one can be read. */

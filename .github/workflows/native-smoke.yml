@@ -71,7 +71,7 @@ jobs:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - name: Install GTK4 and a virtual display
-        run: sudo apt-get update && sudo apt-get install -y clang libgtk-4-dev xvfb
+        run: sudo apt-get update && sudo apt-get install -y clang dbus-daemon libgtk-4-dev xvfb
       - name: Counter on real GTK4 widgets
         run: AXP_APP_NAME=counter AXP_ACTION=smoke xvfb-run -a bash scripts/build-unix.sh
       - name: Navigation on real GTK4 widgets
