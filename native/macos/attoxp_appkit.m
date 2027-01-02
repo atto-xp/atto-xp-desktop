@@ -694,13 +694,25 @@ static void smoke_step(void) {
   if (status == AXP_SMOKE_FAIL) end_process(NO);
 }
 
+/* Where the app keeps its data: AXP_DATA, or a new folder for a test, or the usual place. */
+static NSString *data_folder(void) {
+  const char *named = getenv("AXP_DATA");
+  if (named) return @(named);
+  if (getenv("AXP_SMOKE")) {
+    char folder[] = "/tmp/attoxp-test.XXXXXX";
+    return mkdtemp(folder) ? @(folder) : nil;
+  }
+  NSString *base = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+  return [base stringByAppendingPathComponent:NSBundle.mainBundle.bundleIdentifier ?: NSProcessInfo.processInfo.processName];
+}
+
 static BOOL start_process(void) {
   g_windows = [NSMutableArray array];
   g_sources = [NSMutableArray array];
   const axp_process_host_v1 host = {
       sizeof host, 0, NULL, open_screen, opened, focus_screen, close_screen, log_line, events_waiting,
   };
-  if (axp_atto_app_start(&host, 0, NULL, &g_process) != AXP_UI_OK) return NO;
+  if (axp_atto_app_start_with_data(&host, data_folder().fileSystemRepresentation, &g_process) != AXP_UI_OK) return NO;
   const int read_from[] = {axp_atto_app_output(g_process), axp_atto_app_errors(g_process)};
   for (int i = 0; i < 2; ++i) {
     dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)read_from[i], 0,

@@ -46,7 +46,7 @@ for source in "${sources[@]}"; do
 done
 adapter_flags=()
 if [ -n "$atto_app" ]; then
-  adapter_flags=(-DAXP_APP_PROCESS)
+  adapter_flags=(-DAXP_APP_PROCESS "-DAXP_APP_ID=\"org.attoxp.$app\"")
   if [ "$platform" = macos ]; then objects+=("$atto_app" -lc++); else objects+=("$atto_app" -lstdc++ -lm); fi
 else
   clang -O2 -Wno-override-module -x ir "$guest" -c -o "$out/guest.o"
@@ -88,6 +88,6 @@ bash "$root/scripts/verify-pinned-guest.sh"
 case "$action" in
   build) echo "built $binary" ;;
   run) exec "$binary" ;;
-  smoke) AXP_SMOKE=1 "$binary" ;;
+  smoke) AXP_SMOKE="${AXP_SMOKE:-1}" "$binary" ;; # the app's smoke.c may have more tests, 2 and so on
   *) echo "unknown AXP_ACTION: $action" >&2; exit 64 ;;
 esac

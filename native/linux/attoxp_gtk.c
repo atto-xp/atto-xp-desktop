@@ -804,6 +804,17 @@ static gboolean smoke_step(gpointer unused) {
   return G_SOURCE_REMOVE;
 }
 
+#ifndef AXP_APP_ID
+#define AXP_APP_ID "org.attoxp.desktop"
+#endif
+/* Where the app keeps its data: AXP_DATA, or a new folder for a test, or the usual place. */
+static char *data_folder(void) {
+  const char *named = getenv("AXP_DATA");
+  if (named) return g_strdup(named);
+  if (getenv("AXP_SMOKE")) return g_dir_make_tmp("attoxp-test.XXXXXX", NULL);
+  return g_build_filename(g_get_user_data_dir(), AXP_APP_ID, NULL);
+}
+
 static int start_process(GtkApplication *application) {
   g_application = application;
   g_screens = g_ptr_array_new();
@@ -811,7 +822,10 @@ static int start_process(GtkApplication *application) {
   const axp_process_host_v1 host = {
       sizeof host, 0, NULL, open_screen, opened, focus_screen, close_screen, log_line, events_waiting,
   };
-  if (axp_atto_app_start(&host, 0, NULL, &g_process) != AXP_UI_OK) return 0;
+  char *folder = data_folder();
+  const axp_ui_result started = axp_atto_app_start_with_data(&host, folder, &g_process);
+  g_free(folder);
+  if (started != AXP_UI_OK) return 0;
   const GIOCondition readable = G_IO_IN | G_IO_ERR | G_IO_HUP;
   g_watches[0] = g_unix_fd_add(axp_atto_app_output(g_process), readable, on_process, NULL);
   g_watches[1] = g_unix_fd_add(axp_atto_app_errors(g_process), readable, on_process, NULL);
