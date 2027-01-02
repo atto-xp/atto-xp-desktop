@@ -839,6 +839,10 @@ static int start_process(GtkApplication *application) {
 
 static void activate(GtkApplication *application, gpointer unused) {
   (void)unused;
+  if (g_application) { /* the user opened the app again */
+    for (guint i = 0; i < g_screens->len; ++i) gtk_window_present(((screen *)g_screens->pdata[i])->window);
+    return;
+  }
   g_ui_thread = pthread_self();
   if (start_process(application)) return;
   g_exit_code = 1;
@@ -878,7 +882,14 @@ static void activate(GtkApplication *application, gpointer unused) {
 #endif
 
 int main(int argc, char **argv) {
+#ifdef AXP_APP_PROCESS
+  /* A second start only shows the windows of the first one, unless it has data of its own. */
+  const gboolean alone = getenv("AXP_DATA") || getenv("AXP_SMOKE");
+  GtkApplication *application =
+      gtk_application_new(AXP_APP_ID, alone ? G_APPLICATION_NON_UNIQUE : G_APPLICATION_DEFAULT_FLAGS);
+#else
   GtkApplication *application = gtk_application_new("org.attoxp.desktop", G_APPLICATION_NON_UNIQUE);
+#endif
   g_signal_connect(application, "activate", G_CALLBACK(activate), NULL);
   const int status = g_application_run(G_APPLICATION(application), argc, argv);
 #ifdef AXP_APP_PROCESS

@@ -22,7 +22,10 @@ then names a folder for a picture of each step (macOS). `tests/todo_process.sh` 
 app several times and checks that it keeps its list.
 
 Each app has one folder for its data: `~/Library/Application Support/<bundle id>` on macOS
-and `~/.local/share/org.attoxp.<app>` on Linux. `AXP_DATA` names another one.
+and `~/.local/share/org.attoxp.<app>` on Linux. `AXP_DATA` names another one. One copy of
+the app has the folder at a time. Another copy, or an app whose folder can't be made, still
+starts, and is refused each file, so that it can say that it doesn't save. On Linux, opening
+the app again shows the window that is open.
 
 ## Scope
 

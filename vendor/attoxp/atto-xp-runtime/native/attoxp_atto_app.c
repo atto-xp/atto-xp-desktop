@@ -1,8 +1,13 @@
+#define _DEFAULT_SOURCE 1 /* flock on Linux */
 #include "../include/attoxp_atto_app.h"
 #include "AttoAppHostV1.h"
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -15,6 +20,7 @@ struct axp_atto_app {
   axp_process *process;
   AttoAppV1 *atto;
   int output_open, errors_open;
+  int folder; /* the app's data folder, locked while the app runs, or -1 */
   char error_line[512]; /* the start of a line on the app's error stream */
   size_t error_len;
 };
@@ -64,6 +70,7 @@ axp_ui_result axp_atto_app_start(const axp_process_host_v1 *host, int argc, cons
   axp_atto_app *a = (axp_atto_app *)calloc(1, sizeof *a);
   if (!a) return AXP_UI_QUOTA;
   a->host = *host;
+  a->folder = -1;
   const axp_process_host_v1 mine = {
       sizeof mine, 0, a, open_screen, opened, focus_screen, close_screen, log_line, write_events,
   };
@@ -102,13 +109,60 @@ static int make_folder(const char *path) {
   return stat(path, &made) == 0 && S_ISDIR(made.st_mode);
 }
 
+/* Atto writes a file under such a name first: ".atto-t-" and 32 hexadecimal digits. */
+static int is_leftover(const char *name) {
+  return strncmp(name, ".atto-t-", 8) == 0 && strlen(name) == 40 &&
+         strspn(name + 8, "0123456789abcdef") == 32;
+}
+/* What a kill in the middle of a save has left. Only for who has the lock: to anybody else, it
+ * could be a file that is being written now. */
+static void remove_leftovers(int folder) {
+  const int fd = openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  DIR *all = fd < 0 ? NULL : fdopendir(fd);
+  if (!all) {
+    if (fd >= 0) close(fd);
+    return;
+  }
+  for (const struct dirent *one = readdir(all); one; one = readdir(all)) {
+    struct stat file;
+    if (is_leftover(one->d_name) && fstatat(folder, one->d_name, &file, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISREG(file.st_mode))
+      (void)unlinkat(folder, one->d_name, 0);
+  }
+  closedir(all);
+}
+/* Makes the folder and locks it, so that two copies of an app can't write over each other's
+ * data. The system drops the lock if the program is killed. Returns -1 and why not. */
+static int take_folder(const char *path, const char **why) {
+  *why = "it can't be made or read";
+  if (!path || !make_folder(path)) return -1;
+  const int folder = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (folder < 0) return -1;
+  if (flock(folder, LOCK_EX | LOCK_NB) == 0) {
+    remove_leftovers(folder);
+  } else if (errno == EWOULDBLOCK) {
+    *why = "another copy of the app is open";
+    close(folder);
+    return -1;
+  } /* else it is on a disk without locks */
+  return folder;
+}
+
 axp_ui_result axp_atto_app_start_with_data(const axp_process_host_v1 *host, const char *folder,
                                            axp_atto_app **out) {
-  if (!out) return AXP_UI_BAD_ARGUMENT;
-  *out = NULL;
-  if (!folder || !make_folder(folder)) return AXP_UI_BAD_ARGUMENT;
+  const char *why;
+  const int taken = take_folder(folder, &why);
+  if (taken < 0) {
+    char line[256];
+    const int size = snprintf(line, sizeof line, "The app can't use its data folder: %s.", why);
+    if (host && host->struct_size == sizeof *host && host->log) host->log(host->ctx, line, (size_t)size);
+    return axp_atto_app_start(host, 0, NULL, out);
+  }
   const char *const options[] = {"--folder", folder, "--allow-read=.", "--allow-write=.", "--"};
-  return axp_atto_app_start(host, 5, options, out);
+  const axp_ui_result started = axp_atto_app_start(host, 5, options, out);
+  if (started == AXP_UI_OK) (*out)->folder = taken;
+  else close(taken);
+  return started;
 }
 
 int axp_atto_app_output(const axp_atto_app *a) { return atto_app_output_v1(a->atto); }
@@ -191,6 +245,7 @@ int axp_atto_app_stop(axp_atto_app *a, int wait_ms) {
   (void)axp_atto_app_run(a); /* its last words */
   axp_process_destroy(a->process);
   (void)atto_app_close_v1(a->atto);
+  if (a->folder >= 0) close(a->folder); /* now another copy can have it */
   free(a);
   return code;
 }
