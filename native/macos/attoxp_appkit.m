@@ -5,6 +5,7 @@
 #include "attoxp_smoke.h"
 #include "attoxp_wire_v1.h"
 #include "../shared/attoxp_drain_epoch.h"
+#include "../shared/attoxp_lost_focus.h"
 
 static axp_app *g_app;
 static axp_drain_epoch g_epoch = AXP_DRAIN_EPOCH_INIT;
@@ -326,8 +327,32 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   return AXP_UI_OK;
 }
 
+static axp_lost_focus g_lost;
+
+static int look_of(uint32_t id, axp_look *look) {
+  NSView *view = g_views[id];
+  if ([view isKindOfClass:[AXPButton class]]) {
+    look->kind = AXP_NODE_BUTTON;
+    strlcpy(look->text, ((AXPButton *)view).title.UTF8String, sizeof look->text);
+  } else if ([view isKindOfClass:[AXPSwitch class]]) {
+    look->kind = AXP_NODE_SWITCH;
+  } else if ([view isKindOfClass:[AXPSlider class]]) {
+    look->kind = AXP_NODE_SLIDER;
+    look->min = ((AXPSlider *)view).guest.min;
+    look->max = ((AXPSlider *)view).guest.max;
+  }
+  return look->kind != 0;
+}
+
+static uint32_t focused_node(void) {
+  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
+    if (g_views[id] && g_views[id] == g_window.firstResponder) return id;
+  return 0;
+}
+
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
   (void)ctx;
+  axp_focus_removing(&g_lost, look_of, focused_node(), id);
   if (g_views[id] == focused_field() && g_views[id]) {
     /* Moving it inside the window keeps it focused, also if its parent goes. */
     g_parked = (AXPField *)g_views[id];
@@ -343,6 +368,8 @@ static void committed(void *ctx, uint64_t revision) {
   (void)ctx;
   (void)revision;
   discard_parked();
+  const uint32_t again = axp_focus_committed(&g_lost, look_of);
+  if (again) [g_window makeFirstResponder:g_views[again]];
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
     if ([g_views[id] isKindOfClass:[AXPField class]]) [(AXPField *)g_views[id] reportAgain];
 }

@@ -16,6 +16,7 @@
 #include "attoxp_smoke.h"
 #include "attoxp_wire_v1.h"
 #include "../shared/attoxp_drain_epoch.h"
+#include "../shared/attoxp_lost_focus.h"
 
 #define WM_AXP_DRAIN (WM_APP + 1)
 #define SMOKE_TIMER 1
@@ -436,10 +437,17 @@ static LRESULT CALLBACK field_proc(HWND edit, UINT message, WPARAM wparam, LPARA
   return DefSubclassProc(edit, message, wparam, lparam);
 }
 
+/* If the control has the focus, Windows moves the focus to the window, which would give it to
+ * g_focus. That may be a control the user has left since. */
+static void destroy_control(HWND hwnd) {
+  if (g_focus == hwnd || GetFocus() == hwnd) g_focus = NULL;
+  DestroyWindow(hwnd);
+}
+
 static void discard_parked(void) {
   HWND edit = g_parked;
   g_parked = NULL;
-  if (edit) DestroyWindow(edit);
+  if (edit) destroy_control(edit);
 }
 
 static HWND create_field(uint32_t id, int64_t field) {
@@ -526,70 +534,38 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   return AXP_UI_OK;
 }
 
-/* A button, switch or slider that is created again is a new control, so it would lose the
- * focus whenever pressing it changes the layout. The runtime doesn't say which new control
- * replaces it, and a wrong guess would make the next key press something else. So the
- * focus only comes back if there are as many controls that look the same as before. */
-static struct {
-  HWND hwnd; /* NULL outside a commit that removes nodes, or if nothing has the focus */
-  int active, gone;
-  uint32_t kind, index, count; /* the index-th of `count` controls that look the same */
-  int64_t min, max;
-  wchar_t text[AXP_UI_MAX_TEXT_BYTES + 1u];
-} g_lost;
-static int g_removing; /* since the last commit ended */
+static axp_lost_focus g_lost;
+static int g_lost_active; /* the focus was in this window, and not only waiting for it in g_focus */
 
-static int looks_lost(const node *n) {
-  if (!n->live || n->kind != g_lost.kind) return 0;
-  if (n->kind == AXP_NODE_SLIDER) return n->slider.min == g_lost.min && n->slider.max == g_lost.max;
-  if (n->kind != AXP_NODE_BUTTON) return 1; /* a switch has no label */
-  wchar_t text[AXP_UI_MAX_TEXT_BYTES + 1u] = L"";
-  GetWindowTextW(n->hwnd, text, (int)(AXP_UI_MAX_TEXT_BYTES + 1u));
-  return wcscmp(text, g_lost.text) == 0;
-}
-
-/* Before the first node of a commit goes. Fields keep their control instead. */
-static void remember_focus(void) {
-  if (g_removing) return;
-  g_removing = 1;
-  const HWND focus = GetFocus();
-  const node *n = focus ? node_of(focus) : NULL;
-  g_lost.active = n != NULL;
-  if (!n && g_focus) n = node_of(g_focus); /* the window is not active */
-  if (!n || n->kind == AXP_NODE_FIELD) return;
-  g_lost.hwnd = n->hwnd;
-  g_lost.kind = n->kind;
-  g_lost.min = n->slider.min;
-  g_lost.max = n->slider.max;
-  GetWindowTextW(n->hwnd, g_lost.text, (int)(AXP_UI_MAX_TEXT_BYTES + 1u));
-  for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id) {
-    if (!looks_lost(&g_nodes[id])) continue;
-    if (g_nodes[id].hwnd == n->hwnd) g_lost.index = g_lost.count;
-    ++g_lost.count;
+static int look_of(uint32_t id, axp_look *look) {
+  const node *n = &g_nodes[id];
+  if (!n->live || (!is_pressable(n->kind) && n->kind != AXP_NODE_SLIDER)) return 0;
+  look->kind = n->kind;
+  if (n->kind == AXP_NODE_SLIDER) {
+    look->min = n->slider.min;
+    look->max = n->slider.max;
   }
+  if (n->kind == AXP_NODE_BUTTON) { /* a switch has no label */
+    wchar_t text[AXP_UI_MAX_TEXT_BYTES + 1u] = L"";
+    GetWindowTextW(n->hwnd, text, (int)(AXP_UI_MAX_TEXT_BYTES + 1u));
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, look->text, sizeof look->text, NULL, NULL);
+  }
+  return 1;
 }
 
-static void restore_focus(void) {
-  HWND found = NULL;
-  uint32_t count = 0;
-  for (uint32_t id = 1; g_lost.gone && id <= AXP_UI_MAX_NODES; ++id)
-    if (looks_lost(&g_nodes[id]) && count++ == g_lost.index) found = g_nodes[id].hwnd;
-  if (g_lost.gone && count != g_lost.count) found = NULL;
-  const int gone = g_lost.gone, active = g_lost.active;
-  memset(&g_lost, 0, sizeof g_lost);
-  g_removing = 0;
-  if (!gone) return;
-  if (!active) g_focus = found;
-  else if (found) SetFocus(found);
+static void removing(uint32_t id) {
+  const node *n = GetFocus() ? node_of(GetFocus()) : NULL;
+  if (!g_lost.from) g_lost_active = n != NULL;
+  if (!n && g_focus) n = node_of(g_focus); /* the window is not active */
+  axp_focus_removing(&g_lost, look_of, n ? (uint32_t)(n - g_nodes) : 0, id);
 }
 
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
   (void)ctx;
-  remember_focus();
+  removing(id);
   HWND hwnd = g_nodes[id].hwnd;
-  if (hwnd && hwnd == g_lost.hwnd) g_lost.gone = 1;
   if (hwnd && g_nodes[id].kind == AXP_NODE_FIELD && (GetFocus() == hwnd || g_focus == hwnd)) g_parked = hwnd;
-  else if (hwnd) DestroyWindow(hwnd);
+  else if (hwnd) destroy_control(hwnd);
   memset(&g_nodes[id], 0, sizeof g_nodes[id]);
   relayout();
   return AXP_UI_OK;
@@ -636,7 +612,9 @@ static void committed(void *ctx, uint64_t revision) {
   (void)revision;
   discard_parked();
   order_controls();
-  restore_focus();
+  const uint32_t again = axp_focus_committed(&g_lost, look_of);
+  if (again && g_lost_active) SetFocus(g_nodes[again].hwnd);
+  else if (again) g_focus = g_nodes[again].hwnd;
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
     if (g_nodes[id].live && g_nodes[id].kind == AXP_NODE_FIELD && field_of(g_nodes[id].hwnd)->unsent)
       report_field(g_nodes[id].hwnd);

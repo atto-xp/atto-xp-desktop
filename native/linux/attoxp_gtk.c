@@ -11,6 +11,7 @@
 #include "attoxp_smoke.h"
 #include "attoxp_wire_v1.h"
 #include "../shared/attoxp_drain_epoch.h"
+#include "../shared/attoxp_lost_focus.h"
 
 static axp_app *g_app;
 static axp_drain_epoch g_epoch = AXP_DRAIN_EPOCH_INIT;
@@ -463,9 +464,33 @@ static axp_ui_result set_text(void *ctx, uint32_t id, const char *text) {
   return AXP_UI_OK;
 }
 
+static axp_lost_focus g_lost;
+
+static int look_of(uint32_t id, axp_look *look) {
+  GtkWidget *view = g_views[id];
+  if (!view || (g_kinds[id] != AXP_NODE_BUTTON && g_kinds[id] != AXP_NODE_SWITCH && g_kinds[id] != AXP_NODE_SLIDER)) return 0;
+  look->kind = g_kinds[id];
+  if (look->kind == AXP_NODE_BUTTON) g_strlcpy(look->text, gtk_button_get_label(GTK_BUTTON(view)), sizeof look->text);
+  if (look->kind == AXP_NODE_SLIDER) {
+    look->min = slider_of(view)->guest.min;
+    look->max = slider_of(view)->guest.max;
+  }
+  return 1;
+}
+
+static uint32_t focused_node(void) {
+  GtkWidget *focus = gtk_window_get_focus(g_window);
+  for (uint32_t id = 1; focus && id <= AXP_UI_MAX_NODES; ++id)
+    if (g_views[id] == focus) return id;
+  return 0;
+}
+
 static axp_ui_result remove_node(void *ctx, uint32_t id) {
   (void)ctx;
+  axp_focus_removing(&g_lost, look_of, focused_node(), id);
   GtkWidget *view = g_views[id];
+  /* Otherwise GTK moves the focus to some other control. */
+  if (view && view == gtk_window_get_focus(g_window)) gtk_window_set_focus(g_window, NULL);
   g_views[id] = NULL;
   g_kinds[id] = 0;
   if (field_of(view) && has_focus(view)) g_parked = view;
@@ -478,6 +503,8 @@ static void committed(void *ctx, uint64_t revision) {
   (void)ctx;
   (void)revision;
   discard_parked();
+  const uint32_t again = axp_focus_committed(&g_lost, look_of);
+  if (again) gtk_widget_grab_focus(g_views[again]);
   for (uint32_t id = 1; id <= AXP_UI_MAX_NODES; ++id)
     if (field_of(g_views[id]) && field_of(g_views[id])->unsent) report_field(g_views[id]);
 }
